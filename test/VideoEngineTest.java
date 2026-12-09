@@ -26,5 +26,16 @@ public final class VideoEngineTest {
         } catch (IOException expected) {
             if (!expected.getMessage().contains("aucune image")) throw expected;
         }
+
+        VideoEngine.Source webm = new VideoEngine.Source(
+                "test.webm", new File(folder, "test.webm"), ".webm", 4008, -7000,
+                new VideoEngine.Track(0, "vp9", "yuv420p"),
+                List.of(new VideoEngine.Track(1, "opus", "")));
+        VideoEngine.Timeline webmIndex = engine.index(webm);
+        List<VideoEngine.Range> webmParts = VideoEngine.plan(webm, webmIndex,
+                List.of(new VideoEngine.Range(1900, 2850), new VideoEngine.Range(170, 730)), false);
+        File webmFolder = new File(folder, "webm-work");
+        if (!webmFolder.mkdir()) throw new IOException("Impossible de créer le dossier WebM.");
+        engine.copy(webm, webmIndex, webmParts, webmFolder, new File(folder, "copy.webm"));
     }
 }

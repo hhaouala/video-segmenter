@@ -196,6 +196,19 @@ final class VideoEngine {
         return String.format(Locale.ROOT, "%d.%06d", micros / 1000000, micros % 1000000);
     }
 
+    private long webmPartDuration(File part) throws Exception {
+        ArrayList<String> flags = new ArrayList<>(List.of("-v", "error"));
+        flags.addAll(INPUT);
+        flags.addAll(List.of("-show_entries", "format=duration", "-of", "default=nw=1:nk=1", part.getAbsolutePath()));
+        StringBuilder value = new StringBuilder();
+        run("ffprobe", flags, value::append);
+        try {
+            return Math.round(Double.parseDouble(value.toString()) * 1000000);
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
     private ArrayList<String> ffmpeg() {
         return new ArrayList<>(List.of("-hide_banner", "-nostdin", "-v", "error", "-xerror", "-y"));
     }
@@ -256,21 +269,32 @@ final class VideoEngine {
         run("ffmpeg", segment, null);
 
         StringBuilder list = new StringBuilder("ffconcat version 1.0\n");
+        Map<Integer, Long> partDurations = new TreeMap<>();
         for (Range range : ranges) {
             int index = segmentStarts.indexOf(range.start);
             if (index < 0) throw new IOException("Une borne n’est plus disponible.");
             while (index < segmentStarts.size() && segmentStarts.get(index) < range.end) {
                 String part = "part-" + index + ext;
-                if (!new File(folder, part).isFile()) throw new IOException("Le conteneur ne permet pas une coupe sans réencodage à ces bornes.");
+                File partFile = new File(folder, part);
+                if (!partFile.isFile()) throw new IOException("Le conteneur ne permet pas une coupe sans réencodage à ces bornes.");
                 long next = index + 1 < segmentStarts.size() ? segmentStarts.get(index + 1) : source.duration;
+                long durationUs = (next - segmentStarts.get(index)) * 1000;
+                // A WebM part may contain one audio packet past the nominal video boundary.
+                if (".webm".equals(ext)) {
+                    if (!partDurations.containsKey(index)) partDurations.put(index, webmPartDuration(partFile));
+                    durationUs = Math.max(durationUs, partDurations.get(index));
+                }
                 list.append("file '").append(part).append("'\nduration ")
-                        .append(seconds((next - segmentStarts.get(index)) * 1000)).append('\n');
+                        .append(seconds(durationUs)).append('\n');
                 index++;
             }
         }
         File selection = new File(folder, "selection.ffconcat");
         Files.write(selection.toPath(), list.toString().getBytes(StandardCharsets.UTF_8));
         ArrayList<String> concat = ffmpeg();
+        // Adjacent audio packets can round to the same or a slightly earlier tick.
+        // Let FFmpeg fix mux timestamps while copying the original packet payloads.
+        concat.remove("-xerror");
         concat.addAll(List.of("-f", "concat", "-safe", "1", "-protocol_whitelist", "file",
                 "-i", selection.getAbsolutePath(), "-map", "0", "-c", "copy", "-f", source.format(), output.getAbsolutePath()));
         run("ffmpeg", concat, null);

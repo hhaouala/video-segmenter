@@ -13,6 +13,9 @@ ffmpeg -v error -f lavfi -i testsrc2=s=160x96:r=25:d=6 \
   -f lavfi -i sine=frequency=440:sample_rate=48000:duration=6 \
   -f lavfi -i sine=frequency=660:sample_rate=48000:duration=6 \
   -map 0:v -map 1:a -map 2:a -c:v libx264 -g 25 -sc_threshold 0 -c:a aac "$work/test.mp4"
+ffmpeg -v error -f lavfi -i testsrc2=s=160x96:r=25:d=4 \
+  -f lavfi -i sine=sample_rate=48000:duration=4 \
+  -c:v libvpx-vp9 -g 25 -threads:v 2 -c:a libopus "$work/test.webm"
 java -cp "$work:$sdk/platforms/android-35/android.jar" io.github.hhaouala.videosegmenter.VideoEngineTest "$work"
 
 python3 - "$work" <<'PY'
@@ -39,5 +42,7 @@ for mode in ('copy.mp4', 'exact.mp4'):
         text=True,
     ))
     assert [track['codec_name'] for track in result['streams']] == ['h264', 'aac', 'aac']
-print('Coupes, ordre, images décodées et codecs des trois pistes vérifiés.')
+webm = hashes('test.webm')
+assert hashes('copy.webm') == webm[25:75] + webm[:25]
+print('Coupes, ordre, images décodées et codecs MP4 et WebM vérifiés.')
 PY
