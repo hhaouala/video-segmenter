@@ -4,7 +4,7 @@
 
 ## Installer et monter
 
-[Télécharger l’APK signé 1.1.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.1.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
+[Télécharger l’APK signé 1.2.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.2.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
 
 1. Touchez **Ouvrir** pour choisir un MP4, M4V, MOV, MKV ou WebM.
 2. Tracez un segment en glissant sur la timeline ou touchez **Ajouter** pour le créer depuis le curseur. Sélectionnez un segment sur la timeline ou dans la liste.
@@ -19,6 +19,15 @@ L’application garde la source ouverte et les segments du dernier projet. Elle 
 Touchez **Découper en 29 s** pour couvrir toute la vidéo. Si des segments existent, confirmez leur remplacement. Les nouveaux segments restent modifiables. Au moment d’exporter, **Un fichier par segment (29 s max.)** est sélectionné par défaut après une découpe automatique. Chaque fichier porte un numéro dans le dossier `Téléchargements/Video Segmenter`. Vous pouvez aussi choisir de réunir les segments dans un seul montage.
 
 La découpe automatique privilégie les images clés et réserve une marge pour le conteneur. Si les images clés sont trop espacées, elle passe en mode précis pour les codecs pris en charge. La durée réelle est vérifiée sur chaque fichier avant son enregistrement. Si les bornes ou les codecs empêchent de respecter la limite, l’application indique le problème.
+
+## Fusionner des fichiers du stockage
+
+1. Dans **Fusionner**, touchez **Choisir des vidéos** et sélectionnez au moins deux fichiers. La liste montre l’ordre de fusion, du plus ancien au plus récent.
+2. L’application utilise la date de création du fichier si le stockage l’expose. Elle affiche la date d’ajout ou de modification si elle doit s’y référer. Les fichiers sans date sont placés en dernier, par nom. En cas d’égalité, le nom départage les fichiers.
+3. Touchez **Fusionner**. Le résultat est enregistré dans `Téléchargements/Video Segmenter` et s’ouvre dans l’aperçu avec des commandes de lecture et de déplacement.
+4. Après lecture, **Confirmer le résultat** rend **Supprimer les sources** disponible. La suppression demande une confirmation distincte. L’application vérifie que la fusion enregistrée est intacte et conserve les fichiers dont le contenu a changé ou dont le fournisseur refuse la suppression.
+
+La fusion utilise la copie des flux pour préserver la qualité et conserve le conteneur et l’extension de la première vidéo. Elle accepte les pistes et paramètres compatibles et indique le fichier concerné si une incompatibilité empêche la fusion.
 
 ## Qualité et limites
 
@@ -39,6 +48,6 @@ gradle :app:assembleRelease
 
 Le moteur vidéo est fourni sous forme de deux exécutables Android ARM64. Les sources exactes, signatures, sommes et options de compilation sont fournies avec la livraison. FFmpeg et x264 sont distribués sous GPL v2 ou ultérieure. [Sources du moteur associé à l’APK](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.0.0-engine-source.tar.xz) · [Licence FFmpeg](https://ffmpeg.org/legal.html)
 
-Pour vérifier le moteur avec les exécutables FFmpeg et FFprobe du poste, lancez `./scripts/test-video-engine.sh`. Le test compare les images et les codecs des montages MP4 et WebM. Il vérifie aussi la couverture de la source et la durée de chaque fichier issu de la découpe automatique.
+Pour vérifier le moteur avec les exécutables FFmpeg et FFprobe du poste, lancez `./scripts/test-video-engine.sh`. Le test compare les images et les codecs des montages MP4 et WebM. Il vérifie aussi la couverture de la source et la durée de chaque fichier issu de la découpe automatique, puis compare les images de la fusion dans l’ordre passé au moteur.
 
-L’interface reprend le montage et la feuille d’export de la [maquette Android Google Stitch](https://stitch.withgoogle.com/projects/5156223322678240138) et son [écran de découpage automatique](https://stitch.withgoogle.com/projects/5156223322678240138?screen=f417fc76bbe24c8a95b99bea88b98f66). L’ancienne version navigateur est préservée dans [backup_webapp](https://github.com/hhaouala/video-segmenter/tree/backup_webapp).
+L’interface reprend le montage et la feuille d’export de la [maquette Android Google Stitch](https://stitch.withgoogle.com/projects/5156223322678240138) et son [écran de découpage automatique](https://stitch.withgoogle.com/projects/5156223322678240138?screen=f417fc76bbe24c8a95b99bea88b98f66). [Maquette du nouvel onglet Fusionner](https://stitch.withgoogle.com/projects/5156223322678240138?screen=c0e9e80d382f42f4bf966147bda2d3ff). L’ancienne version navigateur est préservée dans [backup_webapp](https://github.com/hhaouala/video-segmenter/tree/backup_webapp).

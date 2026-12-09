@@ -59,5 +59,10 @@ for prefix in ('auto', 'auto-exact'):
         assert [track['codec_name'] for track in result['streams']] == ['h264', 'aac']
         assert 0 < float(result['format']['duration']) <= 29
     assert actual == hashes('long.mp4'), (prefix, len(actual))
-print('Montages MP4 et WebM et découpe automatique en fichiers de 29 s maximum vérifiés.')
+assert hashes('merged.mp4') == hashes('auto-2.mp4') + hashes('auto-0.mp4') + hashes('auto-1.mp4')
+merged = json.loads(subprocess.check_output(
+    ['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name', '-of', 'json', work / 'merged.mp4'], text=True,
+))
+assert [track['codec_name'] for track in merged['streams']] == ['h264', 'aac']
+print('Découpe MP4/WebM, limite de 29 s et fusion sans réencodage dans l’ordre demandé vérifiées.')
 PY

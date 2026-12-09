@@ -10,6 +10,7 @@ ffmpeg=8.1.4
 x264=b35605ace3ddf7c1a5d67a2eb553f034aef41d55
 mkdir -p "$build"/{sources,work,prefix,pgp} "$root/android/jniLibs/arm64-v8a"
 build=$(cd "$build" && pwd)
+"$cc" -shared -fPIC -Wl,-z,max-page-size=16384 "$root/android/storage_date.c" -o "$root/android/jniLibs/arm64-v8a/libstoragedate.so"
 chmod 700 "$build/pgp"
 fetch() {
   local name=$1 url=$2

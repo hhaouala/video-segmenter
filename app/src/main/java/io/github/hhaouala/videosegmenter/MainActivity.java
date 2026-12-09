@@ -81,8 +81,10 @@ public final class MainActivity extends Activity {
     private boolean autoPrepared;
     private boolean autoExact;
     private LinearLayout root;
+    private LinearLayout cutPage;
+    private MergePanel mergePanel;
     private LinearLayout content;
-    private LinearLayout rows;
+    LinearLayout rows;
     private LinearLayout inspector;
     private FrameLayout monitor;
     private PreviewView preview;
@@ -121,7 +123,7 @@ public final class MainActivity extends Activity {
 
     private record Project(VideoEngine.Source source, JSONArray clips, int selected, long position, boolean autoPrepared, boolean autoExact) {}
     private record Result(Uri uri, String name, long duration) {}
-    private interface Job<T> { T run() throws Exception; }
+    interface Job<T> { T run() throws Exception; }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -149,14 +151,24 @@ public final class MainActivity extends Activity {
         open = button("Ouvrir", false, this::chooseVideo);
         open.setContentDescription("Ouvrir une vidéo");
         header.addView(open);
-        root.addView(header, full());
+        LinearLayout tabs = row();
+        Button[] tabButtons = new Button[2];
+        tabButtons[0] = button("Découper", true, () -> showTab(false, tabButtons));
+        tabButtons[1] = button("Fusionner", false, () -> showTab(true, tabButtons));
+        tabButtons[0].setSelected(true);
+        for (Button tab : tabButtons) tabs.addView(tab, weight());
+        tabs.setPadding(dp(12), dp(6), dp(12), dp(2));
+        root.addView(tabs, full());
+        cutPage = column();
+        root.addView(cutPage, new LinearLayout.LayoutParams(-1, 0, 1));
+        cutPage.addView(header, full());
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(false);
         content = column();
         content.setPadding(dp(12), dp(6), dp(12), dp(12));
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        cutPage.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout player = panel();
         LinearLayout fileInfo = column();
@@ -273,7 +285,10 @@ public final class MainActivity extends Activity {
         footer.addView(durationBox, weight());
         export = button("Exporter", true, this::chooseMode);
         footer.addView(export);
-        root.addView(footer, full());
+        cutPage.addView(footer, full());
+        mergePanel = new MergePanel(this, engine);
+        mergePanel.setVisibility(View.GONE);
+        root.addView(mergePanel, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
         sizePreview();
     }
@@ -333,6 +348,20 @@ public final class MainActivity extends Activity {
         return line;
     }
 
+    private void showTab(boolean merge, Button[] tabs) {
+        if (busy) return;
+        pause();
+        mergePanel.pause();
+        cutPage.setVisibility(merge ? View.GONE : View.VISIBLE);
+        mergePanel.setVisibility(merge ? View.VISIBLE : View.GONE);
+        for (int i = 0; i < tabs.length; i++) {
+            boolean active = (i == 1) == merge;
+            tabs[i].setSelected(active);
+            tabs[i].setTextColor(active ? 0xff211608 : TEXT);
+            tabs[i].setBackground(background(active ? AMBER : ACTION, LINE, 7));
+        }
+    }
+
     private void chooseVideo() {
         if (busy) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -346,6 +375,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == MergePanel.PICK_VIDEOS) {
+            if (resultCode == RESULT_OK && data != null) mergePanel.selection(data);
+            return;
+        }
         if (requestCode != OPEN_VIDEO || resultCode != RESULT_OK || data == null || data.getData() == null) return;
         pause();
         Uri uri = data.getData();
@@ -569,7 +602,7 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private Uri saveDownload(File output, String name) throws Exception {
+    Uri saveDownload(File output, String name) throws Exception {
         ContentValues metadata = new ContentValues();
         metadata.put(MediaStore.Downloads.DISPLAY_NAME, name);
         metadata.put(MediaStore.Downloads.MIME_TYPE, mime(name));
@@ -604,7 +637,7 @@ public final class MainActivity extends Activity {
         return "video/mp4";
     }
 
-    private <T> void startJob(String message, Job<T> action, Consumer<T> done) {
+    <T> void startJob(String message, Job<T> action, Consumer<T> done) {
         if (busy || isFinishing() || isDestroyed()) return;
         busy = true;
         status.setText("");
@@ -714,7 +747,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private static void deleteTree(File file) {
+    static void deleteTree(File file) {
         File[] children = file.listFiles();
         if (children != null) for (File child : children) deleteTree(child);
         if (file.exists() && !file.delete()) Log.w("VideoSegmenter", "Un fichier temporaire n’a pas été supprimé.");
@@ -974,6 +1007,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() {
         pause();
         save();
+        mergePanel.pause();
         super.onPause();
     }
 
@@ -982,11 +1016,12 @@ public final class MainActivity extends Activity {
         engine.cancel();
         worker.shutdownNow();
         preview.close();
+        mergePanel.close();
         if (progress != null) progress.dismiss();
         super.onDestroy();
     }
 
-    private LinearLayout panel() {
+    LinearLayout panel() {
         LinearLayout panel = column();
         panel.setPadding(dp(10), dp(7), dp(10), dp(8));
         panel.setBackground(background(PANEL, LINE, 9));
@@ -999,24 +1034,24 @@ public final class MainActivity extends Activity {
         content.addView(panel, params);
     }
 
-    private LinearLayout column() {
+    LinearLayout column() {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         return layout;
     }
 
-    private LinearLayout row() {
+    LinearLayout row() {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.HORIZONTAL);
         layout.setGravity(Gravity.CENTER_VERTICAL);
         return layout;
     }
 
-    private LinearLayout.LayoutParams weight() { return new LinearLayout.LayoutParams(0, -2, 1); }
-    private LinearLayout.LayoutParams full() { return new LinearLayout.LayoutParams(-1, -2); }
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    LinearLayout.LayoutParams weight() { return new LinearLayout.LayoutParams(0, -2, 1); }
+    LinearLayout.LayoutParams full() { return new LinearLayout.LayoutParams(-1, -2); }
+    int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
-    private TextView label(String value, int size, int color, boolean mono) {
+    TextView label(String value, int size, int color, boolean mono) {
         TextView view = new TextView(this);
         view.setText(value);
         view.setTextSize(size);
@@ -1025,7 +1060,7 @@ public final class MainActivity extends Activity {
         return view;
     }
 
-    private Button button(String text, boolean primary, Runnable click) {
+    Button button(String text, boolean primary, Runnable click) {
         Button button = new Button(this);
         button.setText(text);
         button.setAllCaps(false);

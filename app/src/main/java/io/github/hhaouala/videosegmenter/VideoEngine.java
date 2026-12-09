@@ -108,13 +108,17 @@ final class VideoEngine {
         throw new IOException("Choisissez un fichier MP4, M4V, MOV, MKV ou WebM.");
     }
 
-    Source probe(File file, String name) throws Exception {
+    private JSONObject metadata(File file) throws Exception {
         ArrayList<String> flags = new ArrayList<>(List.of("-v", "error"));
         flags.addAll(INPUT);
-        flags.addAll(List.of("-show_format", "-show_streams", "-of", "json", file.getAbsolutePath()));
+        flags.addAll(List.of("-show_format", "-show_streams", "-show_data_hash", "sha256", "-of", "json", file.getAbsolutePath()));
         StringBuilder json = new StringBuilder();
         run("ffprobe", flags, line -> json.append(line).append('\n'));
-        JSONObject data = new JSONObject(json.toString());
+        return new JSONObject(json.toString());
+    }
+
+    Source probe(File file, String name) throws Exception {
+        JSONObject data = metadata(file);
         JSONObject format = data.getJSONObject("format");
         double duration = format.optDouble("duration");
         if (!Double.isFinite(duration) || duration <= 0) throw new IOException("La durée de cette vidéo est introuvable.");
@@ -408,6 +412,47 @@ final class VideoEngine {
         }
         cmd.addAll(List.of("-f", source.format(), output.getAbsolutePath()));
         run("ffmpeg", cmd, null);
+    }
+
+    void mergePart(Source clip, Source outputFormat, File output) throws Exception {
+        ArrayList<String> cmd = ffmpeg();
+        addInput(cmd, clip.file);
+        mapSource(cmd, clip);
+        if ("mp4".equals(outputFormat.format()) || "mov".equals(outputFormat.format())) {
+            cmd.addAll(List.of("-video_track_timescale", "90000"));
+        }
+        cmd.addAll(List.of("-f", outputFormat.format(), output.getAbsolutePath()));
+        run("ffmpeg", cmd, null);
+    }
+
+    List<String> mergeSignature(File file) throws Exception {
+        JSONArray streams = metadata(file).getJSONArray("streams");
+        ArrayList<String> signature = new ArrayList<>();
+        for (int i = 0; i < streams.length(); i++) {
+            JSONObject track = streams.getJSONObject(i);
+            JSONArray fields = new JSONArray();
+            for (String field : List.of("codec_type", "codec_name", "format", "profile", "extradata_hash",
+                    "width", "height", "pix_fmt", "sample_aspect_ratio", "field_order", "color_range",
+                    "color_space", "color_transfer", "color_primaries", "sample_rate", "channels",
+                    "channel_layout", "time_base", "side_data_list")) {
+                fields.put(track.optString(field, ""));
+            }
+            signature.add(fields.toString());
+        }
+        return signature;
+    }
+
+    void joinParts(File folder, List<File> clips, Source format, File output) throws Exception {
+        StringBuilder contents = new StringBuilder("ffconcat version 1.0\n");
+        for (File clip : clips) contents.append("file '").append(clip.getName()).append("'\n");
+        File list = new File(folder, "merge.ffconcat");
+        Files.write(list.toPath(), contents.toString().getBytes(StandardCharsets.UTF_8));
+        ArrayList<String> command = ffmpeg();
+        command.remove("-xerror");
+        command.addAll(List.of("-f", "concat", "-safe", "1", "-protocol_whitelist", "file",
+                "-i", list.getAbsolutePath(), "-map", "0", "-map_chapters", "-1", "-c", "copy",
+                "-f", format.format(), output.getAbsolutePath()));
+        run("ffmpeg", command, null);
     }
 
     void verifyPartLength(File output, int number) throws Exception {

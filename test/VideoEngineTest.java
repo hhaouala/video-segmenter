@@ -2,6 +2,7 @@ package io.github.hhaouala.videosegmenter;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 public final class VideoEngineTest {
@@ -58,6 +59,17 @@ public final class VideoEngineTest {
             engine.assembleCopy(longVideo, copyParts, List.of(copyRanges.get(i)), splitFolder, output);
             engine.verifyPartLength(output, i + 1);
         }
+
+        ArrayList<File> mergeInputs = new ArrayList<>();
+        for (int i : new int[]{2, 0, 1}) {
+            File input = new File(folder, "auto-" + i + ".mp4");
+            VideoEngine.Source clip = new VideoEngine.Source(input.getName(), input, ".mp4", 1, 0,
+                    longVideo.video(), longVideo.audio());
+            File part = new File(folder, "merge-part-" + i + ".mp4");
+            engine.mergePart(clip, longVideo, part);
+            mergeInputs.add(part);
+        }
+        engine.joinParts(folder, mergeInputs, longVideo, new File(folder, "merged.mp4"));
 
         var sparseIndex = new VideoEngine.Timeline(
                 List.of(longIndex.keys().get(0), longIndex.keys().get(longIndex.keys().size() - 1)), longIndex.timestamps());
