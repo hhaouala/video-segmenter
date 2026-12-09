@@ -25,7 +25,11 @@ final class VideoEngine {
             "pcm_f32le", "pcm_f32le", "pcm_s16be", "pcm_s16be", "pcm_s24be", "pcm_s24be");
     private static final List<String> INPUT = List.of("-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm");
 
+    static final long MAX_PART_MS = 29_000;
+    private static final long AUTO_TARGET_MS = 28_800;
     record Range(long start, long end) {}
+    record AutoSplit(List<Range> ranges, boolean exact) {}
+    record CopyParts(List<Long> starts, List<File> files) {}
     record Track(int index, String codec, String pixelFormat) {}
     record Mark(long ms, long us) {}
     record Timeline(List<Mark> keys, List<Long> timestamps) {}
@@ -192,11 +196,57 @@ final class VideoEngine {
         return result;
     }
 
+    static AutoSplit autoSplit(Source source, Timeline timeline) throws IOException {
+        List<Range> copy = splitAtKeys(source.duration, timeline.keys);
+        if (!copy.isEmpty()) return new AutoSplit(copy, false);
+
+        if (!source.canBeExact()) {
+            throw new IOException("Les images clés sont trop espacées pour découper cette vidéo en fichiers de 29 s maximum. Le mode précis est indisponible pour ses codecs.");
+        }
+        ArrayList<Range> ranges = new ArrayList<>();
+        long start = 0;
+        while (start < source.duration) {
+            long end = Math.min(start + AUTO_TARGET_MS, source.duration);
+            int next = Collections.binarySearch(timeline.timestamps, end * 1000);
+            if (next < 0) next = -next - 1;
+            // Keep a final audio tail with the last image when it fits.
+            if (next == timeline.timestamps.size() && source.duration - start <= MAX_PART_MS) end = source.duration;
+            ranges.add(new Range(start, end));
+            start = end;
+        }
+        return new AutoSplit(plan(source, timeline, ranges, true), true);
+    }
+
+    private static List<Range> splitAtKeys(long duration, List<Mark> keys) {
+        if (keys.size() < 2) return List.of();
+        ArrayList<Range> ranges = new ArrayList<>();
+        long start = 0;
+        int next = 1;
+        while (start < duration) {
+            long end = start;
+            while (next < keys.size() && keys.get(next).ms - start <= AUTO_TARGET_MS) end = keys.get(next++).ms;
+            if (end == start && next < keys.size() && keys.get(next).ms - start <= MAX_PART_MS) end = keys.get(next++).ms;
+            if (end == start) return List.of();
+            ranges.add(new Range(start, end));
+            start = end;
+        }
+        return ranges;
+    }
+
+    static void validatePartLengths(List<Range> ranges) throws IOException {
+        for (int i = 0; i < ranges.size(); i++) {
+            Range range = ranges.get(i);
+            if (range.end - range.start > MAX_PART_MS) {
+                throw new IOException("Le segment " + (i + 1) + " dépasse 29 s après calcul des bornes. Raccourcissez-le ou choisissez la coupe précise si elle est disponible.");
+            }
+        }
+    }
+
     private static String seconds(long micros) {
         return String.format(Locale.ROOT, "%d.%06d", micros / 1000000, micros % 1000000);
     }
 
-    private long webmPartDuration(File part) throws Exception {
+    private long durationMicros(File part) throws Exception {
         ArrayList<String> flags = new ArrayList<>(List.of("-v", "error"));
         flags.addAll(INPUT);
         flags.addAll(List.of("-show_entries", "format=duration", "-of", "default=nw=1:nk=1", part.getAbsolutePath()));
@@ -235,53 +285,77 @@ final class VideoEngine {
     }
 
     void copy(Source source, Timeline timeline, List<Range> ranges, File folder, File output) throws Exception {
-        TreeMap<Long, Long> boundaries = new TreeMap<>();
+        CopyParts parts = splitForCopy(source, timeline, ranges, folder);
+        assembleCopy(source, parts, ranges, folder, output);
+    }
+
+    CopyParts splitForCopy(Source source, Timeline timeline, List<Range> ranges, File folder) throws Exception {
+        java.util.HashSet<Long> requested = new java.util.HashSet<>();
         for (Range range : ranges) {
-            for (Mark mark : timeline.keys) {
-                if (mark.ms > timeline.keys.get(0).ms && mark.ms < source.duration
-                        && (mark.ms == range.start || mark.ms == range.end)) {
-                    boundaries.put(mark.ms, mark.us);
-                }
+            requested.add(range.start);
+            requested.add(range.end);
+        }
+        Mark first = timeline.keys.get(0);
+        ArrayList<Long> starts = new ArrayList<>();
+        starts.add(first.ms);
+        ArrayList<String> times = new ArrayList<>();
+        for (Mark mark : timeline.keys) {
+            if (mark.ms > first.ms && mark.ms < source.duration && requested.contains(mark.ms)) {
+                starts.add(mark.ms);
+                times.add(seconds(mark.us - first.us));
             }
         }
-        ArrayList<String> segment = ffmpeg();
-        addInput(segment, source.file);
-        mapSource(segment, source);
-        if (boundaries.isEmpty() && ranges.size() == 1) {
-            segment.addAll(List.of("-f", source.format(), output.getAbsolutePath()));
-            run("ffmpeg", segment, null);
-            return;
-        }
-
-        ArrayList<Long> segmentStarts = new ArrayList<>();
-        segmentStarts.add(timeline.keys.get(0).ms);
-        segmentStarts.addAll(boundaries.keySet());
         String ext = source.extension.toLowerCase(Locale.ROOT);
-        if (boundaries.isEmpty()) {
-            segment.addAll(List.of("-f", source.format(), new File(folder, "part-0" + ext).getAbsolutePath()));
+        ArrayList<String> command = ffmpeg();
+        addInput(command, source.file);
+        mapSource(command, source);
+        if (times.isEmpty()) {
+            command.addAll(List.of("-f", source.format(), new File(folder, "part-0" + ext).getAbsolutePath()));
         } else {
-            ArrayList<String> times = new ArrayList<>();
-            for (long boundary : boundaries.values()) times.add(seconds(boundary - timeline.keys.get(0).us));
-            segment.addAll(List.of("-f", "segment", "-segment_format", source.format(),
+            command.addAll(List.of("-f", "segment", "-segment_format", source.format(),
                     "-segment_times", String.join(",", times), "-segment_time_delta", "0.000002", "-reset_timestamps", "1",
                     new File(folder, "part-%d" + ext).getAbsolutePath()));
         }
-        run("ffmpeg", segment, null);
+        run("ffmpeg", command, null);
 
+        ArrayList<File> files = new ArrayList<>();
+        for (int i = 0; i < starts.size(); i++) {
+            File file = new File(folder, "part-" + i + ext);
+            if (!file.isFile()) throw new IOException("Le conteneur ne permet pas une coupe sans réencodage à ces bornes.");
+            files.add(file);
+        }
+        if (new File(folder, "part-" + starts.size() + ext).isFile()) {
+            throw new IOException("Le conteneur a produit des bornes de coupe inattendues.");
+        }
+        return new CopyParts(starts, files);
+    }
+
+    void assembleCopy(Source source, CopyParts parts, List<Range> ranges, File folder, File output) throws Exception {
+        if (ranges.size() == 1) {
+            Range range = ranges.get(0);
+            int start = Collections.binarySearch(parts.starts, range.start);
+            if (start >= 0) {
+                long end = start + 1 < parts.starts.size() ? parts.starts.get(start + 1) : source.duration;
+                if (end == range.end) {
+                    Files.copy(parts.files.get(start).toPath(), output.toPath());
+                    return;
+                }
+            }
+        }
+        String ext = source.extension.toLowerCase(Locale.ROOT);
         StringBuilder list = new StringBuilder("ffconcat version 1.0\n");
         Map<Integer, Long> partDurations = new TreeMap<>();
         for (Range range : ranges) {
-            int index = segmentStarts.indexOf(range.start);
+            int index = Collections.binarySearch(parts.starts, range.start);
             if (index < 0) throw new IOException("Une borne n’est plus disponible.");
-            while (index < segmentStarts.size() && segmentStarts.get(index) < range.end) {
-                String part = "part-" + index + ext;
-                File partFile = new File(folder, part);
-                if (!partFile.isFile()) throw new IOException("Le conteneur ne permet pas une coupe sans réencodage à ces bornes.");
-                long next = index + 1 < segmentStarts.size() ? segmentStarts.get(index + 1) : source.duration;
-                long durationUs = (next - segmentStarts.get(index)) * 1000;
+            while (index < parts.starts.size() && parts.starts.get(index) < range.end) {
+                File partFile = parts.files.get(index);
+                String part = partFile.getName();
+                long next = index + 1 < parts.starts.size() ? parts.starts.get(index + 1) : source.duration;
+                long durationUs = (next - parts.starts.get(index)) * 1000;
                 // A WebM part may contain one audio packet past the nominal video boundary.
                 if (".webm".equals(ext)) {
-                    if (!partDurations.containsKey(index)) partDurations.put(index, webmPartDuration(partFile));
+                    if (!partDurations.containsKey(index)) partDurations.put(index, durationMicros(partFile));
                     durationUs = Math.max(durationUs, partDurations.get(index));
                 }
                 list.append("file '").append(part).append("'\nduration ")
@@ -334,6 +408,13 @@ final class VideoEngine {
         }
         cmd.addAll(List.of("-f", source.format(), output.getAbsolutePath()));
         run("ffmpeg", cmd, null);
+    }
+
+    void verifyPartLength(File output, int number) throws Exception {
+        long micros = durationMicros(output);
+        if (micros <= 0 || micros > MAX_PART_MS * 1000) {
+            throw new IOException("La durée du fichier " + number + " ne respecte pas la limite de 29 s. Raccourcissez le segment ou essayez le mode précis.");
+        }
     }
 
     Source verifyExport(Source source, File output) throws Exception {

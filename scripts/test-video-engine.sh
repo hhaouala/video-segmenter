@@ -16,6 +16,9 @@ ffmpeg -v error -f lavfi -i testsrc2=s=160x96:r=25:d=6 \
 ffmpeg -v error -f lavfi -i testsrc2=s=160x96:r=25:d=4 \
   -f lavfi -i sine=sample_rate=48000:duration=4 \
   -c:v libvpx-vp9 -g 25 -threads:v 2 -c:a libopus "$work/test.webm"
+ffmpeg -v error -f lavfi -i testsrc2=s=96x64:r=10:d=62.3 \
+  -f lavfi -i sine=sample_rate=48000:duration=62.3 \
+  -c:v libx264 -g 50 -sc_threshold 0 -threads:v 2 -c:a aac "$work/long.mp4"
 java -cp "$work:$sdk/platforms/android-35/android.jar" io.github.hhaouala.videosegmenter.VideoEngineTest "$work"
 
 python3 - "$work" <<'PY'
@@ -44,5 +47,17 @@ for mode in ('copy.mp4', 'exact.mp4'):
     assert [track['codec_name'] for track in result['streams']] == ['h264', 'aac', 'aac']
 webm = hashes('test.webm')
 assert hashes('copy.webm') == webm[25:75] + webm[:25]
-print('Coupes, ordre, images décodées et codecs MP4 et WebM vérifiés.')
+for prefix in ('auto', 'auto-exact'):
+    actual = []
+    for i in range(3):
+        part = f'{prefix}-{i}.mp4'
+        actual.extend(hashes(part))
+        result = json.loads(subprocess.check_output(
+            ['ffprobe', '-v', 'error', '-show_entries', 'format=duration:stream=codec_name', '-of', 'json', work / part],
+            text=True,
+        ))
+        assert [track['codec_name'] for track in result['streams']] == ['h264', 'aac']
+        assert 0 < float(result['format']['duration']) <= 29
+    assert actual == hashes('long.mp4'), (prefix, len(actual))
+print('Montages MP4 et WebM et découpe automatique en fichiers de 29 s maximum vérifiés.')
 PY

@@ -78,6 +78,8 @@ public final class MainActivity extends Activity {
     private boolean busy;
     private boolean binding;
     private boolean proxyAttempted;
+    private boolean autoPrepared;
+    private boolean autoExact;
     private LinearLayout root;
     private LinearLayout content;
     private LinearLayout rows;
@@ -88,7 +90,7 @@ public final class MainActivity extends Activity {
     private SeekBar seekBar;
     private EditText[] fields;
     private TextView sourceName, sourceDetails, positionText, totalText, emptyPreview, inspectorTitle, emptySegments, status;
-    private Button open, play, readClip, add, export;
+    private Button open, play, readClip, add, split, export;
     private AlertDialog progress;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -117,7 +119,7 @@ public final class MainActivity extends Activity {
         int color() { return COLORS[(id - 1) % COLORS.length]; }
     }
 
-    private record Project(VideoEngine.Source source, JSONArray clips, int selected, long position) {}
+    private record Project(VideoEngine.Source source, JSONArray clips, int selected, long position, boolean autoPrepared, boolean autoExact) {}
     private record Result(Uri uri, String name, long duration) {}
     private interface Job<T> { T run() throws Exception; }
 
@@ -222,6 +224,10 @@ public final class MainActivity extends Activity {
         trackHeader.addView(label("Timeline", 16, TEXT, false), weight());
         add = button("+ Ajouter", false, this::addAtCursor);
         add.setContentDescription("Ajouter un segment");
+        split = button("Découper en 29 s", false, this::confirmAutoSplit);
+        LinearLayout.LayoutParams splitLayout = new LinearLayout.LayoutParams(-2, -2);
+        splitLayout.setMarginEnd(dp(6));
+        trackHeader.addView(split, splitLayout);
         trackHeader.addView(add);
         track.addView(trackHeader);
         timeline = new TimelineView(this);
@@ -348,6 +354,7 @@ public final class MainActivity extends Activity {
             preview.close();
             source = imported;
             videoIndex = null;
+            autoPrepared = autoExact = false;
             clips.clear();
             sequence = 0;
             selected = null;
@@ -416,48 +423,64 @@ public final class MainActivity extends Activity {
         }, proxy -> preview.open(proxy, position));
     }
 
+    private android.widget.RadioGroup choices(String[] options, int chosen, java.util.function.IntConsumer onChange) {
+        android.widget.RadioGroup group = new android.widget.RadioGroup(this);
+        for (int i = 0; i < options.length; i++) {
+            android.widget.RadioButton item = new android.widget.RadioButton(this);
+            item.setId(View.generateViewId());
+            item.setText(options[i]);
+            final int choice = i;
+            item.setOnClickListener(v -> onChange.accept(choice));
+            group.addView(item);
+            if (i == chosen) group.check(item.getId());
+        }
+        return group;
+    }
+
+    private String modeDescription(boolean exact) {
+        if (!exact) return "L’export sans réencodage conserve la vidéo et l’audio. Les bornes suivent les images clés.";
+        return "Vidéo réencodée sans perte de pixels. Les codecs et l’extension restent identiques."
+                + (source.hasAac() ? " L’audio AAC est réencodé." : "");
+    }
+
     private void chooseMode() {
         if (busy || source == null || clips.isEmpty()) return;
         pause();
-        String[] choices = source.canBeExact()
+        String[] modes = source.canBeExact()
                 ? new String[]{"Sans réencodage", "Précis à l’image"}
                 : new String[]{"Sans réencodage"};
-        int[] mode = {0};
-        String explanation = "L’export sans réencodage conserve la vidéo et l’audio. Les bornes suivent les images clés.";
+        boolean[] exact = {source.canBeExact() && autoExact};
+        boolean[] separate = {autoPrepared};
         LinearLayout inside = column();
         inside.setPadding(dp(20), 0, dp(20), 0);
-        TextView help = label(explanation, 14, TEXT, false);
+        inside.addView(choices(new String[]{"Un seul montage", "Un fichier par segment (29 s max.)"},
+                separate[0] ? 1 : 0, value -> separate[0] = value == 1));
+        TextView help = label(modeDescription(exact[0]), 14, TEXT, false);
+        inside.addView(choices(modes, exact[0] ? 1 : 0, value -> {
+            exact[0] = value == 1;
+            help.setText(modeDescription(exact[0]));
+        }));
         inside.addView(help, full());
-        android.widget.RadioGroup radio = new android.widget.RadioGroup(this);
-        for (int i = 0; i < choices.length; i++) {
-            android.widget.RadioButton item = new android.widget.RadioButton(this);
-            item.setId(View.generateViewId());
-            item.setText(choices[i]);
-            final int choice = i;
-            item.setOnClickListener(v -> {
-                mode[0] = choice;
-                help.setText(choice == 0 ? explanation :
-                        "Vidéo réencodée sans perte de pixels. Les codecs et l’extension restent identiques."
-                                + (source.hasAac() ? " L’audio AAC est réencodé." : ""));
-            });
-            radio.addView(item);
-            if (i == 0) radio.check(item.getId());
-        }
-        inside.addView(radio);
         if (!source.canBeExact()) inside.addView(label("Le mode précis est indisponible pour les codecs de cette vidéo.", 12, MUTED, false));
         new AlertDialog.Builder(this).setTitle("Exporter les segments").setView(inside)
                 .setNegativeButton("Annuler", null)
-                .setPositiveButton("Vérifier les bornes", (dialog, which) -> planExport(mode[0] == 1)).show();
+                .setPositiveButton("Vérifier les bornes", (dialog, which) -> planExport(exact[0], separate[0])).show();
     }
 
-    private void planExport(boolean exact) {
+    private void planExport(boolean exact, boolean separate) {
         ArrayList<VideoEngine.Range> requested = new ArrayList<>();
         for (Clip clip : clips) requested.add(new VideoEngine.Range(clip.start, clip.end));
         startJob("Analyse des bornes…", () -> {
             if (videoIndex == null) videoIndex = engine.index(source);
-            return VideoEngine.plan(source, videoIndex, requested, exact);
+            if (exact && !separate && requested.size() > MAX_SEGMENTS) {
+                throw new IOException("Pour plus de 32 segments en mode précis, choisissez un fichier par segment.");
+            }
+            List<VideoEngine.Range> planned = VideoEngine.plan(source, videoIndex, requested, exact);
+            if (separate) VideoEngine.validatePartLengths(planned);
+            return planned;
         }, planned -> {
             StringBuilder details = new StringBuilder();
+            if (separate) details.append(planned.size()).append(" fichiers dans Téléchargements / Video Segmenter\n\n");
             long sum = 0;
             for (int i = 0; i < planned.size(); i++) {
                 VideoEngine.Range range = planned.get(i);
@@ -472,7 +495,46 @@ public final class MainActivity extends Activity {
             details.append("\nDurée prévue  ").append(format(sum));
             new AlertDialog.Builder(this).setTitle(exact ? "Coupes à l’image" : "Bornes de l’export sans réencodage")
                     .setMessage(details).setNegativeButton("Annuler", null)
-                    .setPositiveButton("Exporter", (dialog, which) -> renderVideo(planned, exact)).show();
+                    .setPositiveButton("Exporter", (dialog, which) -> {
+                        if (separate) renderParts(planned, exact);
+                        else renderVideo(planned, exact);
+                    }).show();
+        });
+    }
+
+    private void renderParts(List<VideoEngine.Range> ranges, boolean exact) {
+        VideoEngine.Source original = source;
+        startJob("Export des segments…", () -> {
+            File folder = Files.createTempDirectory(getCacheDir().toPath(), "parts-").toFile();
+            ArrayList<Uri> saved = new ArrayList<>();
+            String extension = original.extension();
+            String basename = original.name().substring(0, original.name().length() - extension.length());
+            try {
+                VideoEngine.CopyParts parts = exact ? null : engine.splitForCopy(original, videoIndex, ranges, folder);
+                for (int i = 0; i < ranges.size(); i++) {
+                    engine.checkCancelled();
+                    File output = new File(folder, "output" + extension);
+                    List<VideoEngine.Range> one = List.of(ranges.get(i));
+                    if (exact) engine.exact(original, one, output);
+                    else engine.assembleCopy(original, parts, one, folder, output);
+                    engine.verifyPartLength(output, i + 1);
+                    engine.verifyExport(original, output);
+                    String name = basename + String.format(Locale.ROOT, "-segment-%03d", i + 1) + extension;
+                    saved.add(saveDownload(output, name));
+                    Files.delete(output.toPath());
+                }
+                return saved.size();
+            } catch (Exception error) {
+                for (Uri uri : saved) getContentResolver().delete(uri, null, null);
+                throw error;
+            } finally {
+                deleteTree(folder);
+            }
+        }, count -> {
+            String message = count + (count == 1 ? " fichier dans Téléchargements / Video Segmenter." : " fichiers dans Téléchargements / Video Segmenter.");
+            status.setText(message);
+            new AlertDialog.Builder(this).setTitle("Export terminé").setMessage(message)
+                    .setPositiveButton("Fermer", null).show();
         });
     }
 
@@ -616,9 +678,11 @@ public final class MainActivity extends Activity {
             File file = new File(getFilesDir(), data.getString("file"));
             if (!file.isFile()) throw new IOException("La source du dernier projet n’est plus disponible.");
             return new Project(engine.probe(file, data.getString("name")), data.getJSONArray("clips"),
-                    data.optInt("selected"), data.optLong("position"));
+                    data.optInt("selected"), data.optLong("position"), data.optBoolean("autoPrepared"), data.optBoolean("autoExact"));
         }, project -> {
             source = project.source;
+            autoPrepared = project.autoPrepared;
+            autoExact = project.autoExact;
             position = Math.min(source.duration(), project.position);
             for (int i = 0; i < project.clips.length(); i++) {
                 JSONObject item = project.clips.optJSONObject(i);
@@ -642,6 +706,7 @@ public final class MainActivity extends Activity {
             JSONObject project = new JSONObject()
                     .put("file", getFilesDir().toPath().relativize(source.file().toPath()).toString())
                     .put("name", source.name()).put("clips", array).put("position", position)
+                    .put("autoPrepared", autoPrepared).put("autoExact", autoExact)
                     .put("selected", selected == null ? 0 : selected.id);
             getPreferences(MODE_PRIVATE).edit().putString("project", project.toString()).apply();
         } catch (Exception error) {
@@ -688,6 +753,34 @@ public final class MainActivity extends Activity {
         preview.play();
         updateControls();
         handler.post(tick);
+    }
+
+    private void confirmAutoSplit() {
+        if (busy || source == null) return;
+        if (clips.isEmpty()) {
+            autoSplit();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Remplacer les segments ?")
+                .setMessage("La découpe automatique couvre toute la vidéo et remplace les segments sélectionnés.")
+                .setNegativeButton("Annuler", null)
+                .setPositiveButton("Découper en 29 s", (dialog, which) -> autoSplit()).show();
+    }
+
+    private void autoSplit() {
+        pause();
+        startJob("Découpe automatique en segments de 29 s maximum…", () -> {
+            if (videoIndex == null) videoIndex = engine.index(source);
+            return VideoEngine.autoSplit(source, videoIndex);
+        }, result -> {
+            clips.clear();
+            sequence = 0;
+            for (VideoEngine.Range range : result.ranges()) clips.add(new Clip(++sequence, range.start(), range.end()));
+            autoPrepared = true;
+            autoExact = result.exact();
+            selectClip(clips.get(0).id);
+            status.setText(clips.size() + (clips.size() == 1 ? " segment prêt à exporter." : " segments prêts à exporter."));
+        });
     }
 
     private void addAtCursor() {
@@ -834,6 +927,7 @@ public final class MainActivity extends Activity {
     private void updateControls() {
         open.setEnabled(!busy);
         add.setEnabled(!busy && source != null && clips.size() < MAX_SEGMENTS);
+        split.setEnabled(!busy && source != null);
         export.setEnabled(!busy && !clips.isEmpty());
         seekBar.setEnabled(!busy && source != null);
         play.setEnabled(!busy && preview.ready());

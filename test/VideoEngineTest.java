@@ -37,5 +37,44 @@ public final class VideoEngineTest {
         File webmFolder = new File(folder, "webm-work");
         if (!webmFolder.mkdir()) throw new IOException("Impossible de créer le dossier WebM.");
         engine.copy(webm, webmIndex, webmParts, webmFolder, new File(folder, "copy.webm"));
+
+        VideoEngine.Source longVideo = new VideoEngine.Source(
+                "long.mp4", new File(folder, "long.mp4"), ".mp4", 62300, 0,
+                new VideoEngine.Track(0, "h264", "yuv420p"),
+                List.of(new VideoEngine.Track(1, "aac", "")));
+        VideoEngine.Timeline longIndex = engine.index(longVideo);
+        var automatic = VideoEngine.autoSplit(longVideo, longIndex);
+        if (automatic.exact() || !automatic.ranges().equals(List.of(
+                new VideoEngine.Range(0, 25000), new VideoEngine.Range(25000, 50000), new VideoEngine.Range(50000, 62300)))) {
+            throw new AssertionError(automatic);
+        }
+        var copyRanges = VideoEngine.plan(longVideo, longIndex, automatic.ranges(), false);
+        VideoEngine.validatePartLengths(copyRanges);
+        File splitFolder = new File(folder, "auto-work");
+        if (!splitFolder.mkdir()) throw new IOException("Impossible de créer le dossier de découpe.");
+        var copyParts = engine.splitForCopy(longVideo, longIndex, copyRanges, splitFolder);
+        for (int i = 0; i < copyRanges.size(); i++) {
+            File output = new File(folder, "auto-" + i + ".mp4");
+            engine.assembleCopy(longVideo, copyParts, List.of(copyRanges.get(i)), splitFolder, output);
+            engine.verifyPartLength(output, i + 1);
+        }
+
+        var sparseIndex = new VideoEngine.Timeline(
+                List.of(longIndex.keys().get(0), longIndex.keys().get(longIndex.keys().size() - 1)), longIndex.timestamps());
+        var precise = VideoEngine.autoSplit(longVideo, sparseIndex);
+        if (!precise.exact() || precise.ranges().get(0).end() != 28800
+                || precise.ranges().get(precise.ranges().size() - 1).end() != 62300) throw new AssertionError(precise);
+        VideoEngine.validatePartLengths(precise.ranges());
+        for (int i = 0; i < precise.ranges().size(); i++) {
+            File output = new File(folder, "auto-exact-" + i + ".mp4");
+            engine.exact(longVideo, List.of(precise.ranges().get(i)), output);
+            engine.verifyPartLength(output, i + 1);
+        }
+        try {
+            engine.verifyPartLength(longVideo.file(), 1);
+            throw new AssertionError("Un fichier de plus de 29 s devrait être refusé.");
+        } catch (IOException expected) {
+            if (!expected.getMessage().contains("limite de 29 s")) throw expected;
+        }
     }
 }
