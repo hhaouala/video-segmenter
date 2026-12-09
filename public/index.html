@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coupe Vidéo</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="film" aria-hidden="true"></span><h1>Coupe Vidéo</h1></div>
+    <button id="open" class="button" type="button">Ouvrir une vidéo</button>
+    <input id="file" type="file" accept=".mp4,.m4v,.mov,.mkv,.webm" hidden>
+    <div class="export-tools">
+      <label class="mode-label" for="mode">Mode d’export</label>
+      <select id="mode" aria-label="Mode d’export">
+        <option value="copy">Sans réencodage</option>
+        <option value="exact">Précis à l’image</option>
+      </select>
+      <div class="total"><label for="total">Durée de sortie</label><output id="total" class="mono">00:00:00.000</output></div>
+      <button id="export" class="button primary" disabled>Exporter</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="workspace">
+      <section class="panel source" aria-labelledby="source-title">
+        <header class="panel-heading">
+          <h2 id="source-title">Aperçu</h2>
+          <div class="source-facts"><span id="filename"></span><span id="source-meta" class="mono"></span></div>
+        </header>
+        <div id="monitor" class="monitor">
+          <video id="video" playsinline preload="auto" hidden aria-label="Aperçu de la vidéo source"></video>
+          <div id="empty-source" class="empty-source">
+            <span class="film large" aria-hidden="true"></span>
+            <button id="open-empty" type="button" class="button">Choisir une vidéo</button>
+            <span id="empty-hint">Ou déposez un fichier MP4, MOV, M4V, MKV ou WebM ici.</span>
+          </div>
+        </div>
+        <div class="transport">
+          <output id="play-position" class="mono" aria-label="Position de lecture">00:00:00.000</output>
+          <div class="playback-buttons">
+            <button type="button" id="back" class="button" aria-label="Reculer d’une seconde" title="Reculer d’une seconde" disabled>−1 s</button>
+            <button type="button" id="play" class="button play" aria-label="Lire la vidéo" title="Lecture / pause" disabled>▶</button>
+            <button type="button" id="forward" class="button" aria-label="Avancer d’une seconde" title="Avancer d’une seconde" disabled>+1 s</button>
+          </div>
+          <div class="play-end"><span id="source-duration" class="mono" aria-label="Durée de la source">00:00:00.000</span>
+            <button type="button" id="mute" class="button" aria-pressed="false" disabled>Son</button>
+          </div>
+        </div>
+        <input id="seek" type="range" min="0" max="0" value="0" step="1" aria-label="Parcourir la vidéo" disabled>
+      </section>
+
+      <aside class="panel side" aria-labelledby="segments-title">
+        <header class="panel-heading">
+          <h2 id="segments-title">Segments <span id="count" class="count">0</span></h2>
+          <button type="button" id="add" class="button" disabled><span aria-hidden="true">+</span> Ajouter</button>
+        </header>
+        <p id="empty-segments" class="empty-segments">Ajoutez un segment ou dessinez-le sur la timeline.</p>
+        <ol id="segments" class="segments" aria-label="Segments dans l’ordre d’export"></ol>
+
+        <section id="inspector" class="inspector" aria-labelledby="inspector-title" hidden>
+          <div class="inspector-heading">
+            <h3 id="inspector-title">Segment</h3>
+            <button type="button" id="play-clip" class="button" disabled>▶ Lire le segment</button>
+          </div>
+          <div class="bound-list">
+            <div class="bound">
+              <label for="start">Début</label>
+              <div class="numeric">
+                <button type="button" class="button" data-bound="start" data-step="-1" aria-label="Reculer le début de 1 milliseconde">−</button>
+                <input id="start" class="mono timecode" aria-describedby="input-help" autocomplete="off" spellcheck="false">
+                <button type="button" class="button" data-bound="start" data-step="1" aria-label="Avancer le début de 1 milliseconde">+</button>
+              </div>
+              <button type="button" class="button set-bound" data-use="start" title="Utiliser la position de lecture">Au curseur</button>
+            </div>
+            <div class="bound">
+              <label for="end">Fin</label>
+              <div class="numeric">
+                <button type="button" class="button" data-bound="end" data-step="-1" aria-label="Reculer la fin de 1 milliseconde">−</button>
+                <input id="end" class="mono timecode" aria-describedby="input-help" autocomplete="off" spellcheck="false">
+                <button type="button" class="button" data-bound="end" data-step="1" aria-label="Avancer la fin de 1 milliseconde">+</button>
+              </div>
+              <button type="button" class="button set-bound" data-use="end" title="Utiliser la position de lecture">Au curseur</button>
+            </div>
+            <div class="bound duration">
+              <label for="clip-duration">Durée du segment</label>
+              <input id="clip-duration" class="mono timecode" aria-describedby="input-help" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+          <p id="input-help">HH:MM:SS.mmm · − et + ajustent de 1 ms</p>
+        </section>
+      </aside>
+    </div>
+
+    <section class="panel timeline-panel" aria-labelledby="timeline-title">
+      <header class="panel-heading">
+        <div><h2 id="timeline-title">Timeline</h2><p id="timeline-help">Glissez dans la piste pour créer un segment. Glissez ses poignées pour le rogner.</p></div>
+        <button type="button" id="add-timeline" class="button" disabled>+ Ajouter un segment</button>
+      </header>
+      <div class="timeline-scroll">
+        <div id="timeline" class="timeline" aria-describedby="timeline-help">
+          <div id="ticks" class="ticks" aria-hidden="true"></div>
+          <div id="lane" class="lane">
+            <div id="clips" class="clips"></div>
+            <div id="draft" class="draft" hidden></div>
+          </div>
+          <div id="playhead" class="playhead" aria-hidden="true" hidden></div>
+        </div>
+      </div>
+    </section>
+    <footer>
+      <p id="mode-help">Sans réencodage · pistes audio et vidéo copiées, bornes alignées sur les images clés.</p>
+      <p id="status" role="status" aria-live="polite"></p>
+    </footer>
+  </main>
+
+  <dialog id="export-dialog" aria-labelledby="export-title">
+    <header class="dialog-heading"><h2 id="export-title">Exporter les segments</h2></header>
+    <p id="export-message" role="status"></p>
+    <div id="export-plan" class="plan" hidden></div>
+    <progress id="progress" aria-label="Traitement de l’export" hidden></progress>
+    <div class="dialog-actions">
+      <button type="button" class="button" id="close-export">Fermer</button>
+      <button type="button" class="button primary" id="confirm-export" hidden>Exporter</button>
+      <a id="download" class="button primary" download hidden>Télécharger</a>
+    </div>
+  </dialog>
+</body>
+</html>
