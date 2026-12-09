@@ -51,6 +51,7 @@ tar --no-same-owner -xf "$build/sources/ffmpeg-$ffmpeg.tar.xz" -C "$build/work"
     --enable-muxer=mp4,mov,matroska,webm,segment,null \
     --enable-decoder=h264,hevc,vp8,vp9,av1,ffv1,prores,mpeg4,mpeg2video,mjpeg,aac,mp3,opus,vorbis,flac,alac,ac3,eac3,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_s16be,pcm_s24be \
     --enable-parser=h264,hevc,vp8,vp9,av1,aac,mpegaudio,opus,vorbis,flac,ac3 \
+    --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
     --enable-encoder=libx264,ffv1,aac,flac,alac,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_s16be,pcm_s24be \
     --enable-filter=format,aformat,null,anull,scale,setpts,asetpts,trim,atrim,aresample,apad,concat,transpose,hflip,vflip,rotate,crop
   make -j"${VIDEO_ENGINE_JOBS:-4}" ffmpeg ffprobe
