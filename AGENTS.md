@@ -1,6 +1,7 @@
-# Travailler sur Coupe Vidéo
+# Travailler sur Video Segmenter
 
-- Suivre les demandes et les limites fonctionnelles dans le README. Les décisions d’interface renvoient à la maquette Stitch. Les changements importants et les dépendances partagées sont suivis dans `ctos` avec un identifiant de tâche stable.
-- Garder les règles de coupe et l’appel à FFmpeg dans `media.mjs`, le stockage temporaire et les routes locales dans `server.mjs`, et les interactions dans `public/`.
-- Vérifier les exports avec de vraies vidéos synthétiques. Comparer les codecs, la durée mesurée et les images décodées, en couvrant les coupes hors image clé, les pistes audio multiples et les assemblages dans un ordre différent de la source. Vérifier les interactions de timeline dans un navigateur avant une livraison qui les modifie.
-- Livrer sur `main` après validation. Consigner ce qui a été testé, la révision livrée et les limites observées. Les sources vidéo privées et les fichiers temporaires restent hors de Git.
+- Appliquer la démarche du README, la maquette Android Stitch et le suivi `ctos` avec un identifiant stable pour la livraison.
+- Garder le montage natif sur `main`. La branche `backup_webapp` conserve le projet web demandé par l’utilisateur.
+- Garder l’identifiant `io.github.hhaouala.videosegmenter` et la clé de signature de livraison pour conserver les projets et les données sur le téléphone. La clé reste hors du dépôt.
+- Réserver le Magic V6 avant tout accès, vérifier le paquet et la signature avant installation, tester sur une vidéo synthétique et revenir à l’accueil avant de libérer l’appareil.
+- Pour chaque export testé, noter les bornes, la durée de sortie, les codecs et l’extension vérifiés. Comparer les images décodées pour contrôler l’ordre et la qualité. Vérifier le lien APK et annoncer toute limite encore observée.

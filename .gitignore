@@ -1,4 +1,8 @@
-.DS_Store
-node_modules/
-coverage/
-__pycache__/
+.gradle/
+build/
+.engine/
+android/jniLibs/
+local.properties
+*.apk
+*.jks
+*.keystore
