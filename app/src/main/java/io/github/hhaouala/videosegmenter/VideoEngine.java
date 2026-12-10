@@ -17,13 +17,21 @@ import org.json.JSONObject;
 
 final class VideoEngine {
     static final Map<String, String> CONTAINERS = Map.of(
-            ".mp4", "mp4", ".m4v", "mp4", ".mov", "mov", ".mkv", "matroska", ".webm", "webm");
-    static final Map<String, String> VIDEO_ENCODERS = Map.of("h264", "libx264", "ffv1", "ffv1");
+            ".mp4", "mp4", ".m4v", "mp4", ".mov", "mov", ".mkv", "matroska", ".webm", "webm", ".avi", "avi");
+    static final Map<String, String> VIDEO_ENCODERS = Map.of("h264", "libx264", "ffv1", "ffv1", "vp9", "libvpx-vp9");
     static final Map<String, String> AUDIO_ENCODERS = Map.of(
             "aac", "aac", "flac", "flac", "alac", "alac",
             "pcm_s16le", "pcm_s16le", "pcm_s24le", "pcm_s24le", "pcm_s32le", "pcm_s32le",
             "pcm_f32le", "pcm_f32le", "pcm_s16be", "pcm_s16be", "pcm_s24be", "pcm_s24be");
-    private static final List<String> INPUT = List.of("-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm");
+    private static final List<String> INPUT = List.of("-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,avi");
+
+    private static final java.util.Set<String> VIDEO_DECODERS = java.util.Set.of(
+            "h264", "hevc", "vp8", "vp9", "ffv1", "prores", "mpeg4", "mpeg2video", "mjpeg",
+            "h263", "h263p", "msmpeg4v2", "msmpeg4v3", "dvvideo", "rawvideo", "huffyuv", "utvideo", "wmv1", "wmv2", "wmv3");
+    private static final java.util.Set<String> AUDIO_DECODERS = java.util.Set.of(
+            "aac", "mp3", "opus", "vorbis", "flac", "alac", "ac3", "eac3", "dts",
+            "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le", "pcm_s16be", "pcm_s24be",
+            "pcm_u8", "pcm_s8", "adpcm_ima_wav", "adpcm_ms");
 
     static final long MAX_PART_MS = 29_000;
     private static final long AUTO_TARGET_MS = 28_800;
@@ -105,7 +113,7 @@ final class VideoEngine {
             String extension = name.substring(dot);
             if (CONTAINERS.containsKey(extension.toLowerCase(Locale.ROOT))) return extension;
         }
-        throw new IOException("Choisissez un fichier MP4, M4V, MOV, MKV ou WebM.");
+        throw new IOException("Format non pris en charge. Formats acceptés : MP4, AVI, WebM, M4V, MOV et MKV.");
     }
 
     private JSONObject metadata(File file) throws Exception {
@@ -113,8 +121,19 @@ final class VideoEngine {
         flags.addAll(INPUT);
         flags.addAll(List.of("-show_format", "-show_streams", "-show_data_hash", "sha256", "-of", "json", file.getAbsolutePath()));
         StringBuilder json = new StringBuilder();
-        run("ffprobe", flags, line -> json.append(line).append('\n'));
-        return new JSONObject(json.toString());
+        try {
+            run("ffprobe", flags, line -> json.append(line).append('\n'));
+            return new JSONObject(json.toString());
+        } catch (IOException error) {
+            checkCancelled();
+            String message = error.getMessage();
+            if (message != null && message.contains("not on whitelist")) {
+                throw new IOException("Le format réel du fichier est incompatible. Formats acceptés : MP4, AVI, WebM, M4V, MOV et MKV.", error);
+            }
+            throw new IOException("Fichier vidéo corrompu, incomplet ou illisible.", error);
+        } catch (org.json.JSONException error) {
+            throw new IOException("Les métadonnées de la vidéo sont corrompues ou illisibles.", error);
+        }
     }
 
     Source probe(File file, String name) throws Exception {
@@ -140,27 +159,36 @@ final class VideoEngine {
                 video = track;
             }
         }
-        if (video == null) throw new IOException("Aucune piste vidéo détectée.");
+        if (video == null) throw new IOException("Aucune piste vidéo lisible. Le fichier est incomplet ou corrompu.");
+        if (!VIDEO_DECODERS.contains(video.codec)) throw new IOException("Codec vidéo non pris en charge : " + codecName(video));
+        for (Track track : audio) {
+            if (!AUDIO_DECODERS.contains(track.codec)) throw new IOException("Codec audio non pris en charge : " + codecName(track));
+        }
         return new Source(name, file, extension(name), Math.round(duration * 1000), Math.round(offset * 1000000), video, audio);
+    }
+
+    private static String codecName(Track track) {
+        return track.codec.isBlank() ? "codec indéterminé" : track.codec.toUpperCase(Locale.ROOT);
     }
 
     Timeline index(Source source) throws Exception {
         ArrayList<String> flags = new ArrayList<>(List.of("-v", "error"));
         flags.addAll(INPUT);
+        if ("avi".equals(source.format())) flags.addAll(List.of("-fflags", "+genpts"));
         flags.addAll(List.of("-select_streams", Integer.toString(source.video.index), "-show_packets",
-                "-show_entries", "packet=pts_time,flags", "-of", "compact=p=0:nk=1", source.file.getAbsolutePath()));
+                "-show_entries", "packet=pts_time,dts_time,flags", "-of", "compact=p=0:nk=1", source.file.getAbsolutePath()));
         TreeMap<Long, Mark> marks = new TreeMap<>();
         ArrayList<Long> all = new ArrayList<>();
         run("ffprobe", flags, line -> {
             String[] fields = line.split("\\|");
-            if (fields.length < 2) return;
+            if (fields.length < 3) return;
             try {
-                double timestamp = Double.parseDouble(fields[0]);
+                double timestamp = Double.parseDouble("N/A".equals(fields[0]) ? fields[1] : fields[0]);
                 if (!Double.isFinite(timestamp)) return;
                 long pts = Math.round(timestamp * 1000000) - source.offsetUs;
                 long ms = Math.round(pts / 1000.0);
                 all.add(pts);
-                if (fields[1].contains("K") && ms >= 0 && ms < source.duration) {
+                if (fields[2].contains("K") && ms >= 0 && ms < source.duration) {
                     marks.put(ms, new Mark(ms, Math.max(0, pts)));
                 }
             } catch (NumberFormatException ignored) {}
@@ -272,6 +300,7 @@ final class VideoEngine {
 
     private static void addInput(List<String> cmd, File file) {
         cmd.addAll(INPUT);
+        if (file.getName().toLowerCase(Locale.ROOT).endsWith(".avi")) cmd.addAll(List.of("-fflags", "+genpts"));
         cmd.addAll(List.of("-i", file.getAbsolutePath()));
     }
 
@@ -408,6 +437,7 @@ final class VideoEngine {
                 "-c:v", VIDEO_ENCODERS.get(source.video.codec), "-threads:v", "3", "-fps_mode", "passthrough",
                 "-enc_time_base:v", "1:1000000", "-pix_fmt", "+" + source.video.pixelFormat));
         if ("h264".equals(source.video.codec)) cmd.addAll(List.of("-qp", "0", "-preset", "fast"));
+        if ("vp9".equals(source.video.codec)) cmd.addAll(List.of("-lossless", "1", "-deadline", "good", "-cpu-used", "4"));
         for (int j = 0; j < source.audio.size(); j++) {
             String codec = source.audio.get(j).codec;
             cmd.addAll(List.of("-map", "[audio" + j + "]", "-c:a:" + j, AUDIO_ENCODERS.get(codec)));
@@ -433,6 +463,7 @@ final class VideoEngine {
                 "color_primaries", "side_data_list"));
         // The concat demuxer inserts H.264 parameter sets at clip boundaries.
         if (!"h264".equals(source.video.codec)) properties += video.optString("extradata_hash");
+        if ("avi".equals(source.format())) properties += video.optString("time_base");
         String aspect = video.optString("sample_aspect_ratio");
         if (List.of("", "N/A", "0:1").contains(aspect)) aspect = "1:1";
         MergePlanner.Video picture = new MergePlanner.Video(source.video.codec, video.optString("profile"),
@@ -474,10 +505,11 @@ final class VideoEngine {
             String fit = "scale=w='max(2,min(" + width + ",trunc(" + height + "*dar/2)*2))'"
                     + ":h='max(2,min(" + height + ",trunc(" + width + "/dar/2)*2))'";
             filters.add("[0:" + clip.video.index + "]" + fit + ",setsar=1,format=yuv420p,pad="
-                    + width + ":" + height + ":(ow-iw)/2:(oh-ih)/2,fps=30[v]");
+                    + width + ":" + height + ":(ow-iw)/2:(oh-ih)/2[v]");
             maps.addAll(List.of("-map", "[v]"));
             codecs.addAll(List.of("-c:v", "libx264", "-threads:v", "2", "-preset", "veryfast", "-crf", "18",
-                    "-profile:v", plan.profile(), "-g", "60"));
+                    "-profile:v", plan.profile(), "-g", "60", "-fps_mode:v", "passthrough",
+                    "-enc_time_base:v", "1:1000000"));
         } else {
             maps.addAll(List.of("-map", "0:" + clip.video.index));
             codecs.addAll(List.of("-c:v", "copy"));
@@ -533,6 +565,134 @@ final class VideoEngine {
                 progress.accept(Long.parseLong(line.substring("out_time_us=".length())) / 1000);
             }
         });
+    }
+
+    record Compression(File file, long originalBytes, long resultBytes) {
+        boolean savedSpace() { return resultBytes < originalBytes; }
+    }
+
+    Compression compressLosslessly(Source input, File folder, java.util.function.IntConsumer progress) throws Exception {
+        long originalSize = Files.size(input.file.toPath());
+        progress.accept(0);
+        List<String> reference;
+        try {
+            reference = decodedFingerprint(input, milliseconds ->
+                    progress.accept(processPercent(milliseconds, input.duration, 0, 25)));
+        } catch (IOException error) {
+            checkCancelled();
+            throw new IOException("Impossible de décoder entièrement la vidéo. Un fichier corrompu ou un codec incompatible empêche la vérification.", error);
+        }
+
+        File best = input.file;
+        long bestSize = originalSize;
+        for (boolean losslessEncode : new boolean[]{false, true}) {
+            File candidate = new File(folder, (losslessEncode ? "lossless" : "remux") + input.extension.toLowerCase(Locale.ROOT));
+            try {
+                compressionCandidate(input, candidate, losslessEncode, bestSize,
+                        milliseconds -> progress.accept(processPercent(milliseconds, input.duration, losslessEncode ? 42 : 25,
+                                losslessEncode ? 40 : 10)));
+                long size = Files.size(candidate.toPath());
+                if (size >= bestSize) continue;
+                Source encoded = probe(candidate, candidate.getName());
+                if (encoded.audio.size() != input.audio.size()
+                        || !presentation(input).equals(presentation(encoded))) continue;
+                if (!reference.equals(decodedFingerprint(encoded,
+                        milliseconds -> progress.accept(processPercent(milliseconds, input.duration,
+                                losslessEncode ? 82 : 35, losslessEncode ? 17 : 7))))) continue;
+                if (!best.equals(input.file)) Files.delete(best.toPath());
+                best = candidate;
+                bestSize = size;
+            } catch (IOException | org.json.JSONException error) {
+                // A candidate can be truncated by the size limit or rejected by its muxer.
+                checkCancelled();
+            } finally {
+                if (!candidate.equals(best)) Files.deleteIfExists(candidate.toPath());
+            }
+        }
+        progress.accept(100);
+        return new Compression(best, originalSize, bestSize);
+    }
+
+    private static int processPercent(long milliseconds, long duration, int start, int span) {
+        return start + (int) (span * Math.min(1, Math.max(0, milliseconds / (double) Math.max(1, duration))));
+    }
+
+    private List<String> presentation(Source video) throws Exception {
+        JSONObject data = metadata(video.file);
+        JSONArray streams = data.getJSONArray("streams");
+        ArrayList<String> result = new ArrayList<>();
+        for (int i = 0; i < streams.length(); i++) {
+            JSONObject stream = streams.getJSONObject(i);
+            result.add(properties(stream, List.of("codec_type", "width", "height", "pix_fmt",
+                    "sample_aspect_ratio", "color_range", "color_space", "color_transfer", "color_primaries",
+                    "sample_rate", "channels", "side_data_list")));
+        }
+        return result;
+    }
+
+    private List<String> decodedFingerprint(Source source, java.util.function.LongConsumer progress) throws Exception {
+        ArrayList<String> command = ffmpeg();
+        command.addAll(List.of("-progress", "pipe:1", "-copyts", "-noautorotate", "-threads", "2"));
+        addInput(command, source.file);
+        command.addAll(List.of("-map", "0:" + source.video.index));
+        for (Track audio : source.audio) command.addAll(List.of("-map", "0:" + audio.index));
+        command.addAll(List.of("-c:v", "rawvideo", "-threads:v", "1", "-pix_fmt", "+" + source.video.pixelFormat,
+                "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:1000000", "-c:a", "pcm_f64le",
+                "-f", "framehash", "-hash", "sha256", "-"));
+        ArrayList<java.security.MessageDigest> streams = new ArrayList<>();
+        for (int i = 0; i <= source.audio.size(); i++) streams.add(java.security.MessageDigest.getInstance("SHA-256"));
+        long[] rows = new long[streams.size()];
+        run("ffmpeg", command, line -> {
+            if (line.startsWith("out_time_us=") && !line.endsWith("N/A")) {
+                progress.accept(Long.parseLong(line.substring("out_time_us=".length())) / 1000);
+                return;
+            }
+            if (line.isEmpty() || !Character.isDigit(line.charAt(0))) return;
+            int separator = line.indexOf(',');
+            if (separator <= 0) return;
+            int index = Integer.parseInt(line.substring(0, separator).trim());
+            if (index >= streams.size()) return;
+            String[] fields = line.split(",");
+            if (fields.length < 6) return;
+            rows[index]++;
+            String fingerprint = fields[2].trim() + "," + fields[3].trim() + "," + fields[4].trim()
+                    + "," + fields[5].trim() + "\n";
+            streams.get(index).update(fingerprint.getBytes(StandardCharsets.UTF_8));
+        });
+        ArrayList<String> result = new ArrayList<>();
+        for (int i = 0; i < streams.size(); i++) {
+            if (rows[i] == 0) throw new IOException("Piste vidéo ou audio vide.");
+            result.add(rows[i] + ":" + java.util.Base64.getEncoder().encodeToString(streams.get(i).digest()));
+        }
+        return result;
+    }
+
+    private void compressionCandidate(Source source, File candidate, boolean encode, long sizeLimit,
+                                      java.util.function.LongConsumer progress) throws Exception {
+        ArrayList<String> command = ffmpeg();
+        command.addAll(List.of("-progress", "pipe:1", "-copyts", "-noautorotate", "-threads", "2"));
+        addInput(command, source.file);
+        command.addAll(List.of("-map", "0", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy"));
+        if (encode) {
+            // With extra picture streams, only a remux is attempted so covers stay intact.
+            JSONArray streams = metadata(source.file).getJSONArray("streams");
+            int videoCount = 0;
+            for (int i = 0; i < streams.length(); i++) {
+                if ("video".equals(streams.getJSONObject(i).optString("codec_type"))) videoCount++;
+            }
+            if (videoCount != 1) throw new IOException("Plusieurs flux d’image.");
+            command.addAll(List.of("-pix_fmt", "+" + source.video.pixelFormat, "-fps_mode:v", "passthrough", "-threads:v", "3"));
+            switch (source.format()) {
+                case "webm" -> command.addAll(List.of("-c:v", "libvpx-vp9", "-lossless", "1",
+                        "-deadline", "good", "-cpu-used", "4"));
+                case "avi", "matroska" -> command.addAll(List.of("-c:v", "ffv1", "-level", "3", "-coder", "1", "-context", "1", "-g", "1"));
+                default -> command.addAll(List.of("-c:v", "libx264", "-qp", "0", "-preset", "medium",
+                        "-enc_time_base:v", "1:1000000"));
+            }
+            command.addAll(List.of("-fs", Long.toString(sizeLimit)));
+        }
+        command.addAll(List.of("-f", source.format(), candidate.getAbsolutePath()));
+        runWithProgress(command, progress);
     }
 
     void verifyPartLength(File output, int number) throws Exception {

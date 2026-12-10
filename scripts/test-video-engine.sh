@@ -79,3 +79,17 @@ for part in ('normalized-voiced.mp4', 'normalized-silent.mp4', 'normalized-merge
     assert (audio['codec_name'], audio['channels'], audio['sample_rate']) == ('aac', 1, '48000')
 print('Découpe, fusion directe et conversion de formats, dimensions et pistes audio différents vérifiées.')
 PY
+
+if [[ -n "${SEGMENTER_JSON_JAR:-}" ]]; then
+  json=$(readlink -f "$SEGMENTER_JSON_JAR")
+  javac --release 17 -cp "$work:$json" -d "$work" "$root/test/CompressionTest.java"
+  ffmpeg -v error -f lavfi -i testsrc2=s=192x128:r=25:d=3 -f lavfi -i sine=sample_rate=48000:duration=3 \
+    -c:v rawvideo -vtag I420 -c:a pcm_s16le "$work/large.avi"
+  ffmpeg -v error -f lavfi -i testsrc2=s=192x128:r=25:d=3 -f lavfi -i sine=sample_rate=48000:duration=3 \
+    -c:v libx264 -preset ultrafast -qp 0 -c:a aac -moov_size 300000 "$work/large.mp4"
+  ffmpeg -v error -f lavfi -i testsrc2=s=192x128:r=25:d=3 -f lavfi -i sine=sample_rate=48000:duration=3 \
+    -c:v libvpx-vp9 -lossless 1 -deadline realtime -cpu-used 8 -c:a libopus -reserve_index_space 150000 "$work/large.webm"
+  ffmpeg -v error -f lavfi -i testsrc2=s=64x64:r=10:d=1 -c:v libaom-av1 -cpu-used 8 -an "$work/unsupported.mp4"
+  printf '%s\n' 'données invalides' > "$work/corrupt.mp4"
+  java -cp "$work:$json" io.github.hhaouala.videosegmenter.CompressionTest "$work"
+fi

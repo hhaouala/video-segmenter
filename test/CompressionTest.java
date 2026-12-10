@@ -1,0 +1,52 @@
+package io.github.hhaouala.videosegmenter;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.List;
+
+public final class CompressionTest {
+    public static void main(String[] args) throws Exception {
+        File folder = new File(args[0]);
+        VideoEngine engine = new VideoEngine(folder.getPath());
+        for (String extension : List.of(".avi", ".mp4", ".webm")) {
+            File file = new File(folder, "large" + extension);
+            VideoEngine.Source source = engine.probe(file, file.getName());
+            VideoEngine.Compression result = engine.compressLosslessly(source,
+                    Files.createTempDirectory(folder.toPath(), "compression").toFile(), percent -> {});
+            if (!result.savedSpace()) throw new AssertionError(extension + " : aucun gain vérifié.");
+            System.out.printf("%s : %d → %d octets%n", extension, result.originalBytes(), result.resultBytes());
+        }
+        File avi = new File(folder, "large.avi");
+        var source = engine.probe(avi, avi.getName());
+        var index = engine.index(source);
+        var ranges = VideoEngine.plan(source, index, List.of(new VideoEngine.Range(0, 1000),
+                new VideoEngine.Range(2000, 3000)), false);
+        File workspace = Files.createTempDirectory(folder.toPath(), "avi").toFile();
+        var parts = engine.splitForCopy(source, index, ranges, workspace);
+        File first = new File(workspace, "first.avi");
+        File last = new File(workspace, "last.avi");
+        engine.assembleCopy(source, parts, List.of(ranges.get(0)), workspace, first);
+        engine.assembleCopy(source, parts, List.of(ranges.get(1)), workspace, last);
+        var plan = MergePlanner.plan(List.of(engine.probeMerge(first, first.getName()), engine.probeMerge(last, last.getName())));
+        if (!"avi".equals(plan.container()) || plan.conversionCount() != 0) throw new AssertionError(plan);
+        File joined = new File(workspace, "joined.avi");
+        engine.joinParts(workspace, List.of(first, last), "avi", joined);
+        var merged = engine.verifyExport(source, joined);
+        if (Math.abs(merged.duration() - 2000) > 100) throw new AssertionError(merged);
+        System.out.println("Segmentation et fusion AVI vérifiées.");
+
+        try {
+            engine.probe(new File(folder, "corrupt.mp4"), "corrupt.mp4");
+            throw new AssertionError("Corruption ignorée.");
+        } catch (IOException expected) {
+            if (!expected.getMessage().contains("corrompu")) throw expected;
+        }
+        try {
+            engine.probe(new File(folder, "unsupported.mp4"), "unsupported.mp4");
+            throw new AssertionError("Codec incompatible accepté.");
+        } catch (IOException expected) {
+            if (!expected.getMessage().contains("Codec vidéo non pris en charge")) throw expected;
+        }
+    }
+}

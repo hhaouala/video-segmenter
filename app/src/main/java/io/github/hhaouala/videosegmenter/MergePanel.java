@@ -1,6 +1,7 @@
 package io.github.hhaouala.videosegmenter;
 
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
@@ -46,20 +47,21 @@ final class MergePanel extends ScrollView {
     private record Fingerprint(Item item, byte[] digest) {}
     private record Prepared(File folder, MergePlanner.Plan plan, List<Fingerprint> sources) {}
     private record Result(File output, Uri saved, byte[] digest, long duration,
-                          List<Fingerprint> sources, String name) {}
+                          List<Fingerprint> sources, String name, long beforeBytes, long savedBytes) {}
     private record Deletion(int count, List<Fingerprint> remaining) {}
 
     private final MainActivity host;
     private final VideoEngine engine;
     private final ContentResolver resolver;
-    private final LinearLayout list, review;
+    private final LinearLayout list, review, player;
     private final PreviewView preview;
     private final SeekBar seek;
     private final TextView status, time;
-    private final Button merge, play, confirm, delete;
+    private final Button merge, play, fullscreen, confirm, delete;
     private List<Item> items = List.of();
     private List<Fingerprint> deletable = List.of();
     private Result result;
+    private Dialog fullscreenDialog;
     private Prepared pendingPreparation;
     private boolean played, confirmed, triedProxy;
 
@@ -84,6 +86,8 @@ final class MergePanel extends ScrollView {
 
         review = host.panel();
         review.addView(host.label("Aperçu de la fusion", 16, TEXT, false));
+        player = host.column();
+        review.addView(player, host.full());
         preview = new PreviewView(host);
         preview.setContentDescription("Vidéo fusionnée");
         preview.setListener(new PreviewView.Listener() {
@@ -91,7 +95,7 @@ final class MergePanel extends ScrollView {
             @Override public void failed() { previewFailed(); }
             @Override public void ended() { preview.pause(); refresh(); }
         });
-        review.addView(preview, new LinearLayout.LayoutParams(-1, host.dp(216)));
+        player.addView(preview, new LinearLayout.LayoutParams(-1, host.dp(216)));
         seek = new SeekBar(host);
         seek.setContentDescription("Position dans la vidéo fusionnée");
         seek.setMax(10000);
@@ -102,13 +106,15 @@ final class MergePanel extends ScrollView {
                 if (fromUser && result != null) preview.seek(result.duration * value / bar.getMax());
             }
         });
-        review.addView(seek, host.full());
+        player.addView(seek, host.full());
         LinearLayout playback = host.row();
         time = host.label("", 12, AMBER, true);
         playback.addView(time, host.weight());
         play = host.button("Lire", false, this::togglePlayback);
         playback.addView(play);
-        review.addView(playback);
+        fullscreen = host.button("Plein écran", false, this::fullscreen);
+        playback.addView(fullscreen);
+        player.addView(playback);
         confirm = host.button("Confirmer le résultat", true, this::confirm);
         review.addView(confirm, host.full());
         delete = host.button("Supprimer les sources", false, this::askToDelete);
@@ -228,7 +234,11 @@ final class MergePanel extends ScrollView {
         clearResult();
         result = produced;
         deletable = produced.sources;
-        status.setText(produced.name + " enregistré dans Téléchargements / Video Segmenter.");
+        String size = android.text.format.Formatter.formatFileSize(host, produced.savedBytes);
+        String compression = produced.savedBytes < produced.beforeBytes
+                ? android.text.format.Formatter.formatFileSize(host, produced.beforeBytes) + " → " + size + " · image et son vérifiés"
+                : size + " · aucun gain sans perte";
+        status.setText(produced.name + " enregistré dans Téléchargements / Video Segmenter.\n" + compression);
         refresh();
         preview.open(produced.output, 0);
         post(() -> smoothScrollTo(0, review.getTop()));
@@ -278,7 +288,7 @@ final class MergePanel extends ScrollView {
             long expectedDuration = plan.parts().stream().mapToLong(part -> part.clip().source().duration()).sum();
             progress.update("Assemblage des segments…", 80);
             engine.joinParts(folder, parts, plan.container(), output, milliseconds -> {
-                int percent = 80 + (int) Math.min(15, 15.0 * Math.max(0, milliseconds) / expectedDuration);
+                int percent = 80 + (int) Math.min(10, 10.0 * Math.max(0, milliseconds) / expectedDuration);
                 progress.update("Assemblage des segments…", percent);
             });
             VideoEngine.Source verified = engine.probe(output, name);
@@ -291,13 +301,19 @@ final class MergePanel extends ScrollView {
                 }
             }
             for (File part : parts) Files.delete(part.toPath());
-            progress.update("Vérification et enregistrement…", 96);
+            progress.update("Compression sans perte et vérification…", 90);
+            VideoEngine.Compression compression = engine.compressLosslessly(verified, folder,
+                    value -> progress.update("Compression sans perte et vérification · " + value + " %", 90 + value * 8 / 100));
+            File finalFile = compression.file();
+            if (compression.savedSpace()) Files.delete(output.toPath());
+            progress.update("Enregistrement…", 99);
             byte[] fingerprint;
-            try (InputStream input = Files.newInputStream(output.toPath())) { fingerprint = digest(input, null); }
-            Uri saved = host.saveDownload(output, name);
+            try (InputStream input = Files.newInputStream(finalFile.toPath())) { fingerprint = digest(input, null); }
+            Uri saved = host.saveDownload(finalFile, name);
             progress.update("Fusion terminée", 100);
             complete = true;
-            return new Result(output, saved, fingerprint, verified.duration(), prepared.sources, name);
+            return new Result(finalFile, saved, fingerprint, verified.duration(), prepared.sources, name,
+                    compression.originalBytes(), compression.resultBytes());
         } finally {
             if (!complete) MainActivity.deleteTree(folder);
         }
@@ -474,6 +490,7 @@ final class MergePanel extends ScrollView {
         merge.setEnabled(items.size() >= 2);
         review.setVisibility(result == null ? View.GONE : View.VISIBLE);
         play.setEnabled(preview.ready());
+        fullscreen.setEnabled(preview.ready());
         play.setText(preview.isPlaying() ? "Pause" : "Lire");
         seek.setEnabled(preview.ready());
         confirm.setEnabled(played && preview.ready() && !confirmed);
@@ -491,7 +508,36 @@ final class MergePanel extends ScrollView {
         refresh();
     }
 
+    private void fullscreen() {
+        if (fullscreenDialog != null) {
+            fullscreenDialog.dismiss();
+            return;
+        }
+        if (!preview.ready()) return;
+        pause();
+        Dialog dialog = new Dialog(host, android.R.style.Theme_Material_NoActionBar_Fullscreen);
+        fullscreenDialog = dialog;
+        LinearLayout content = host.column();
+        content.setBackgroundColor(0xff080c13);
+        int index = review.indexOfChild(player);
+        review.removeView(player);
+        preview.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
+        fullscreen.setText("Revenir");
+        content.addView(player, new LinearLayout.LayoutParams(-1, 0, 1));
+        dialog.setContentView(content);
+        dialog.setOnDismissListener(ignored -> {
+            pause();
+            content.removeView(player);
+            preview.setLayoutParams(new LinearLayout.LayoutParams(-1, host.dp(216)));
+            review.addView(player, index, host.full());
+            fullscreen.setText("Plein écran");
+            fullscreenDialog = null;
+        });
+        dialog.show();
+    }
+
     private void clearResult() {
+        if (fullscreenDialog != null) fullscreenDialog.dismiss();
         pause();
         preview.close();
         if (result != null) MainActivity.deleteTree(result.output.getParentFile());

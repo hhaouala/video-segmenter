@@ -83,6 +83,7 @@ public final class MainActivity extends Activity {
     private LinearLayout root;
     private LinearLayout cutPage;
     private MergePanel mergePanel;
+    private CompressionPanel compressionPanel;
     private LinearLayout content;
     LinearLayout rows;
     private LinearLayout inspector;
@@ -152,9 +153,10 @@ public final class MainActivity extends Activity {
         open.setContentDescription("Ouvrir une vidéo");
         header.addView(open);
         LinearLayout tabs = row();
-        Button[] tabButtons = new Button[2];
-        tabButtons[0] = button("Découper", true, () -> showTab(false, tabButtons));
-        tabButtons[1] = button("Fusionner", false, () -> showTab(true, tabButtons));
+        Button[] tabButtons = new Button[3];
+        tabButtons[0] = button("Découper", true, () -> showTab(0, tabButtons));
+        tabButtons[1] = button("Fusionner", false, () -> showTab(1, tabButtons));
+        tabButtons[2] = button("Compresser", false, () -> showTab(2, tabButtons));
         tabButtons[0].setSelected(true);
         for (Button tab : tabButtons) tabs.addView(tab, weight());
         tabs.setPadding(dp(12), dp(6), dp(12), dp(2));
@@ -289,6 +291,9 @@ public final class MainActivity extends Activity {
         mergePanel = new MergePanel(this, engine);
         mergePanel.setVisibility(View.GONE);
         root.addView(mergePanel, new LinearLayout.LayoutParams(-1, 0, 1));
+        compressionPanel = new CompressionPanel(this, engine);
+        compressionPanel.setVisibility(View.GONE);
+        root.addView(compressionPanel, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
         sizePreview();
     }
@@ -348,14 +353,16 @@ public final class MainActivity extends Activity {
         return line;
     }
 
-    private void showTab(boolean merge, Button[] tabs) {
+    private void showTab(int page, Button[] tabs) {
         if (busy) return;
         pause();
         mergePanel.pause();
-        cutPage.setVisibility(merge ? View.GONE : View.VISIBLE);
-        mergePanel.setVisibility(merge ? View.VISIBLE : View.GONE);
+        compressionPanel.pause();
+        cutPage.setVisibility(page == 0 ? View.VISIBLE : View.GONE);
+        mergePanel.setVisibility(page == 1 ? View.VISIBLE : View.GONE);
+        compressionPanel.setVisibility(page == 2 ? View.VISIBLE : View.GONE);
         for (int i = 0; i < tabs.length; i++) {
-            boolean active = (i == 1) == merge;
+            boolean active = i == page;
             tabs[i].setSelected(active);
             tabs[i].setTextColor(active ? 0xff211608 : TEXT);
             tabs[i].setBackground(background(active ? AMBER : ACTION, LINE, 7));
@@ -375,6 +382,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == CompressionPanel.PICK_VIDEO) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) compressionPanel.selection(data.getData());
+            return;
+        }
         if (requestCode == MergePanel.PICK_VIDEOS) {
             if (resultCode == RESULT_OK && data != null) mergePanel.selection(data);
             return;
@@ -382,7 +393,7 @@ public final class MainActivity extends Activity {
         if (requestCode != OPEN_VIDEO || resultCode != RESULT_OK || data == null || data.getData() == null) return;
         pause();
         Uri uri = data.getData();
-        startJob("Ouverture de la vidéo…", () -> importSource(uri), imported -> {
+        startJob("Ouverture de la vidéo…", () -> importSource(uri, new File(getFilesDir(), "projects")), imported -> {
             VideoEngine.Source old = source;
             preview.close();
             source = imported;
@@ -399,7 +410,7 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private VideoEngine.Source importSource(Uri uri) throws Exception {
+    VideoEngine.Source importSource(Uri uri, File storage) throws Exception {
         String name = null;
         try (Cursor metadata = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (metadata != null && metadata.moveToFirst()) name = metadata.getString(0);
@@ -407,7 +418,7 @@ public final class MainActivity extends Activity {
         if (name == null || name.isBlank()) throw new IOException("Le nom de la vidéo est indisponible.");
         name = name.replace('/', '_').replace('\\', '_');
         String extension = VideoEngine.extension(name);
-        File folder = new File(new File(getFilesDir(), "projects"), UUID.randomUUID().toString());
+        File folder = new File(storage, UUID.randomUUID().toString());
         if (!folder.mkdirs()) throw new IOException("Impossible de préparer le stockage de ce projet.");
         File file = new File(folder, "source" + extension);
         try {
@@ -635,6 +646,7 @@ public final class MainActivity extends Activity {
         if (lower.endsWith(".mov")) return "video/quicktime";
         if (lower.endsWith(".mkv")) return "video/x-matroska";
         if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".avi")) return "video/x-msvideo";
         return "video/mp4";
     }
 
@@ -1005,7 +1017,7 @@ public final class MainActivity extends Activity {
     private void update() {
         if (source == null) {
             sourceName.setText("Aperçu");
-            sourceDetails.setText("MP4 · M4V · MOV · MKV · WebM");
+            sourceDetails.setText("MP4 · AVI · WebM · M4V · MOV · MKV");
         } else {
             sourceName.setText(source.name());
             sourceDetails.setText(source.video().codec().toUpperCase(Locale.ROOT) + " · " + source.extension());
@@ -1040,6 +1052,7 @@ public final class MainActivity extends Activity {
         pause();
         save();
         mergePanel.pause();
+        compressionPanel.pause();
         super.onPause();
     }
 
@@ -1049,6 +1062,7 @@ public final class MainActivity extends Activity {
         worker.shutdownNow();
         preview.close();
         mergePanel.close();
+        compressionPanel.close();
         if (progress != null) progress.dismiss();
         super.onDestroy();
     }

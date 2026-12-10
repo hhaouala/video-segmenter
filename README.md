@@ -4,9 +4,9 @@
 
 ## Installer et monter
 
-[Télécharger l’APK signé 1.3.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.3.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
+[Télécharger l’APK signé 1.4.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.4.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
 
-1. Touchez **Ouvrir** pour choisir un MP4, M4V, MOV, MKV ou WebM.
+1. Touchez **Ouvrir** pour choisir un MP4, AVI, WebM, M4V, MOV ou MKV.
 2. Tracez un segment en glissant sur la timeline ou touchez **Ajouter** pour le créer depuis le curseur. Sélectionnez un segment sur la timeline ou dans la liste.
 3. Déplacez les poignées, saisissez `HH:MM:SS.mmm` ou utilisez **− / +** pour avancer ou reculer de 1 ms. L’aperçu rejoint la borne pendant l’édition. Modifier **Durée** ajuste la fin.
 4. Utilisez **Lire le segment** et les flèches de la liste pour contrôler l’ordre. Le total est la somme des sélections.
@@ -24,17 +24,25 @@ La découpe automatique privilégie les images clés et réserve une marge pour 
 
 1. Dans **Fusionner**, touchez **Choisir des vidéos** et sélectionnez au moins deux fichiers. La liste montre l’ordre de fusion, du plus ancien au plus récent.
 2. L’application utilise la date de création du fichier si le stockage l’expose. Elle affiche la date d’ajout ou de modification si elle doit s’y référer. Les fichiers sans date sont placés en dernier, par nom. En cas d’égalité, le nom départage les fichiers.
-3. Touchez **Fusionner**. Le résultat est enregistré dans `Téléchargements/Video Segmenter` et s’ouvre dans l’aperçu avec des commandes de lecture et de déplacement.
+3. Touchez **Fusionner**. Le résultat est enregistré dans `Téléchargements/Video Segmenter` et s’ouvre dans l’aperçu avec des commandes de lecture, de déplacement et de plein écran.
 4. Après lecture, **Confirmer le résultat** rend **Supprimer les sources** disponible. La suppression demande une confirmation distincte. L’application vérifie que la fusion enregistrée est intacte et conserve les fichiers dont le contenu a changé ou dont le fournisseur refuse la suppression.
 
 L’application importe et analyse les pistes une seule fois. La fusion directe préserve la qualité, le conteneur et l’extension de la première vidéo. Pour les fichiers hétérogènes, l’application choisit des paramètres communs qui évitent de réencoder les séquences compatibles les plus longues. Elle peut compléter une piste audio manquante par du silence tout en copiant la vidéo. Si un réencodage vidéo s’impose, le moteur produit du H.264 et garde les proportions avec des bandes si nécessaire. L’audio réencodé utilise l’AAC. La boîte de confirmation indique le nombre de vidéos à réencoder, de segments dont seul l’audio change, et de segments copiés.
 
 Jusqu’à deux segments sont préparés en parallèle. Le suivi indique les fichiers analysés, les segments prêts, les conversions terminées, puis l’avancement de l’assemblage. L’ordre de fusion suit la liste. [Maquette du suivi de progression](https://stitch.withgoogle.com/projects/5156223322678240138?screen=78a4addcd3674e88889295814446941b)
 
+## Compresser et comparer
+
+Touchez **Compresser**, choisissez une vidéo, puis lancez **Compresser sans perte**. L’application montre les tailles et le gain. Les boutons **Original** et **Résultat** permettent de comparer à la même position. Touchez **Confirmer et enregistrer** pour exporter la version plus petite.
+
+La fusion lance ce même contrôle automatiquement avant l’enregistrement. L’application essaie de réécrire le conteneur puis, si possible, de réencoder l’image en mode sans perte. Elle garde un fichier uniquement s’il est plus petit, avec les mêmes images et échantillons audio décodés et les mêmes horodatages. Si aucun candidat ne satisfait ces conditions, elle conserve le fichier de départ de la compression. La taille d’une fusion peut ainsi rester supérieure à celle de la vidéo qui a servi aux découpes.
+
+La compression accepte MP4, AVI et WebM, ainsi que M4V, MOV et MKV. Elle conserve le conteneur et peut changer le codec vidéo quand l’image peut être réencodée sans perte. En fonction du conteneur, elle emploie H.264 sans perte, FFV1 ou VP9 sans perte. L’audio est copié. L’application affiche une fenêtre d’erreur pour un conteneur ou un codec incompatible ou lorsqu’elle détecte un fichier corrompu ou incomplet.
+
 ## Qualité et limites
 
 - **Sans réencodage** copie les pistes vidéo et audio dans le même conteneur et conserve l’extension. Le début et la fin sont ajustés aux images clés, avec les bornes affichées avant confirmation.
-- **Précis à l’image** conserve les pixels vidéo sans perte en H.264 ou FFV1, ainsi que l’extension et les codecs. Il est proposé pour les pistes audio AAC, FLAC, ALAC et les codecs PCM pris en charge. L’AAC est réencodé avec perte. Le mode précis est indisponible en HEVC et VP9.
+- **Précis à l’image** conserve les pixels vidéo sans perte en H.264 ou FFV1, ainsi que l’extension et les codecs. Les coupes précises sont aussi disponibles en VP9 si les pistes audio sont compatibles avec le conteneur. Le mode précis est proposé pour les pistes audio AAC, FLAC, ALAC et les codecs PCM pris en charge. L’AAC est réencodé avec perte. Le mode précis est indisponible en HEVC.
 - La durée réelle peut différer du total demandé à cause des images clés, des images effectivement présentes et des paquets audio. Un segment en mode précis doit contenir au moins une image. L’encodage vidéo sans perte peut produire un fichier plus gros que l’original.
 - Le projet utilise une piste vidéo principale. La limite de 32 segments s’applique aux ajouts manuels et à l’assemblage précis en un seul fichier. La découpe automatique peut préparer davantage de fichiers séparés. Les pistes audio sont conservées. Sous-titres, chapitres, couvertures, pistes de données et métadonnées spécialisées ne sont pas inclus dans le montage. Certains formats d’aperçu nécessitent une copie de lecture H.264/AAC.
 
@@ -48,8 +56,8 @@ export ANDROID_HOME=/chemin/vers/android-sdk
 gradle :app:assembleRelease
 ```
 
-Le moteur vidéo est fourni sous forme de deux exécutables Android ARM64. Les sources exactes, signatures, sommes et options de compilation sont fournies avec la livraison. FFmpeg et x264 sont distribués sous GPL v2 ou ultérieure. [Sources du moteur associé à l’APK](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.2.2-engine-source.tar.xz) · [Licence FFmpeg](https://ffmpeg.org/legal.html)
+Le moteur vidéo est fourni sous forme de deux exécutables Android ARM64. Les sources exactes, signatures, sommes et options de compilation sont fournies avec la livraison. FFmpeg et x264 sont distribués sous GPL v2 ou ultérieure. libvpx est distribué sous licence BSD. [Sources du moteur associé à l’APK](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.4.0-engine-source.tar.xz) · [Licence FFmpeg](https://ffmpeg.org/legal.html)
 
-Pour vérifier le moteur avec les exécutables FFmpeg et FFprobe du poste, lancez `./scripts/test-video-engine.sh`. Le test compare les images et les codecs des montages MP4 et WebM. Il vérifie aussi la couverture de la source et la durée de chaque fichier issu de la découpe automatique, puis compare les images de la fusion dans l’ordre passé au moteur. La recette couvre aussi la conversion de fichiers aux formats, dimensions et pistes audio différents.
+Pour vérifier le moteur avec les exécutables FFmpeg et FFprobe du poste, lancez `./scripts/test-video-engine.sh`. Le test compare les images et les codecs des montages MP4 et WebM. Il vérifie aussi la couverture de la source et la durée de chaque fichier issu de la découpe automatique, puis compare les images de la fusion dans l’ordre passé au moteur. La recette couvre aussi la conversion de fichiers aux formats, dimensions et pistes audio différents. Avec un JAR org.json dans `SEGMENTER_JSON_JAR`, elle vérifie la compression sans perte en MP4, AVI et WebM ainsi que les erreurs de codec et de fichier corrompu.
 
-L’interface reprend le montage et la feuille d’export de la [maquette Android Google Stitch](https://stitch.withgoogle.com/projects/5156223322678240138) et son [écran de découpage automatique](https://stitch.withgoogle.com/projects/5156223322678240138?screen=f417fc76bbe24c8a95b99bea88b98f66). [Maquette du nouvel onglet Fusionner](https://stitch.withgoogle.com/projects/5156223322678240138?screen=c0e9e80d382f42f4bf966147bda2d3ff). [Maquette du dialogue de conversion](https://stitch.withgoogle.com/projects/5156223322678240138?screen=bf3f794a728c4b9ca5edb80bf42d151a). L’ancienne version navigateur est préservée dans [backup_webapp](https://github.com/hhaouala/video-segmenter/tree/backup_webapp).
+L’interface reprend le montage et la feuille d’export de la [maquette Android Google Stitch](https://stitch.withgoogle.com/projects/5156223322678240138) et son [écran de découpage automatique](https://stitch.withgoogle.com/projects/5156223322678240138?screen=f417fc76bbe24c8a95b99bea88b98f66). [Maquette du nouvel onglet Fusionner](https://stitch.withgoogle.com/projects/5156223322678240138?screen=c0e9e80d382f42f4bf966147bda2d3ff). [Maquette du dialogue de conversion](https://stitch.withgoogle.com/projects/5156223322678240138?screen=bf3f794a728c4b9ca5edb80bf42d151a). [Maquette de la compression et du plein écran](https://stitch.withgoogle.com/projects/5156223322678240138?screen=92cb87e4b7e54ed4b41490eae8a4d5de). L’ancienne version navigateur est préservée dans [backup_webapp](https://github.com/hhaouala/video-segmenter/tree/backup_webapp).
