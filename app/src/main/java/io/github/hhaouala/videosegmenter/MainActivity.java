@@ -542,6 +542,7 @@ public final class MainActivity extends Activity {
             ArrayList<Uri> saved = new ArrayList<>();
             String extension = original.extension();
             String basename = original.name().substring(0, original.name().length() - extension.length());
+            int width = Math.max(3, Integer.toString(ranges.size()).length());
             try {
                 VideoEngine.CopyParts parts = exact ? null : engine.splitForCopy(original, videoIndex, ranges, folder);
                 for (int i = 0; i < ranges.size(); i++) {
@@ -552,7 +553,7 @@ public final class MainActivity extends Activity {
                     else engine.assembleCopy(original, parts, one, folder, output);
                     engine.verifyPartLength(output, i + 1);
                     engine.verifyExport(original, output);
-                    String name = basename + String.format(Locale.ROOT, "-segment-%03d", i + 1) + extension;
+                    String name = String.format(Locale.ROOT, "%0" + width + "d-", i + 1) + basename + extension;
                     saved.add(saveDownload(output, name));
                     Files.delete(output.toPath());
                 }

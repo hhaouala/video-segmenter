@@ -4,7 +4,7 @@
 
 ## Installer et monter
 
-[Télécharger l’APK signé 1.2.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.2.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
+[Télécharger l’APK signé 1.2.1 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.2.1.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
 
 1. Touchez **Ouvrir** pour choisir un MP4, M4V, MOV, MKV ou WebM.
 2. Tracez un segment en glissant sur la timeline ou touchez **Ajouter** pour le créer depuis le curseur. Sélectionnez un segment sur la timeline ou dans la liste.
@@ -16,7 +16,7 @@ L’application garde la source ouverte et les segments du dernier projet. Elle 
 
 ## Découpage automatique
 
-Touchez **Découper en 29 s** pour couvrir toute la vidéo. Si des segments existent, confirmez leur remplacement. Les nouveaux segments restent modifiables. Au moment d’exporter, **Un fichier par segment (29 s max.)** est sélectionné par défaut après une découpe automatique. Chaque fichier porte un numéro dans le dossier `Téléchargements/Video Segmenter`. Vous pouvez aussi choisir de réunir les segments dans un seul montage.
+Touchez **Découper en 29 s** pour couvrir toute la vidéo. Si des segments existent, confirmez leur remplacement. Les nouveaux segments restent modifiables. Au moment d’exporter, **Un fichier par segment (29 s max.)** est sélectionné par défaut après une découpe automatique. Chaque fichier commence par un numéro suivi d’un tiret, comme `001-video.mp4`, dans le dossier `Téléchargements/Video Segmenter`. Vous pouvez aussi choisir de réunir les segments dans un seul montage.
 
 La découpe automatique privilégie les images clés et réserve une marge pour le conteneur. Si les images clés sont trop espacées, elle passe en mode précis pour les codecs pris en charge. La durée réelle est vérifiée sur chaque fichier avant son enregistrement. Si les bornes ou les codecs empêchent de respecter la limite, l’application indique le problème.
 
