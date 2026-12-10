@@ -69,7 +69,7 @@ public final class VideoEngineTest {
             engine.mergePart(clip, longVideo, part);
             mergeInputs.add(part);
         }
-        engine.joinParts(folder, mergeInputs, longVideo, new File(folder, "merged.mp4"));
+        engine.joinParts(folder, mergeInputs, longVideo.format(), new File(folder, "merged.mp4"));
 
         var sparseIndex = new VideoEngine.Timeline(
                 List.of(longIndex.keys().get(0), longIndex.keys().get(longIndex.keys().size() - 1)), longIndex.timestamps());
@@ -88,5 +88,15 @@ public final class VideoEngineTest {
         } catch (IOException expected) {
             if (!expected.getMessage().contains("limite de 29 s")) throw expected;
         }
+
+        File variedInput = new File(folder, "varied.mov");
+        VideoEngine.Source varied = new VideoEngine.Source(variedInput.getName(), variedInput, ".mov", 2000, 0,
+                new VideoEngine.Track(0, "mpeg4", "yuv420p"), List.of());
+        File voiced = new File(folder, "normalized-voiced.mp4");
+        File silent = new File(folder, "normalized-silent.mp4");
+        VideoEngine.MergeCanvas canvas = new VideoEngine.MergeCanvas(96, 64);
+        engine.normalizeMergePart(longVideo, canvas, 1, voiced);
+        engine.normalizeMergePart(varied, canvas, 1, silent);
+        engine.joinParts(folder, List.of(silent, voiced), "mp4", new File(folder, "normalized-merge.mp4"));
     }
 }

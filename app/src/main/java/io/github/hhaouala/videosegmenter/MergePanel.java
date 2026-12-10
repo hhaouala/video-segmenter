@@ -39,6 +39,11 @@ final class MergePanel extends ScrollView {
 
     private record Item(Uri uri, String name, long time, String dateLabel) {}
     private record Fingerprint(Item item, byte[] digest) {}
+    private record MergeAttempt(Result result, String incompatibleName) {}
+
+    private static final class CopyIncompatible extends IOException {
+        CopyIncompatible(String file) { super(file); }
+    }
     private record Result(File output, Uri saved, byte[] digest, long duration,
                           List<Fingerprint> sources, String name) {}
     private record Deletion(int count, List<Fingerprint> remaining) {}
@@ -190,50 +195,99 @@ final class MergePanel extends ScrollView {
         if (items.size() < 2) return;
         pause();
         List<Item> ordered = items;
-        host.startJob("Fusion en cours…", () -> createMerge(ordered), produced -> {
-            clearResult();
-            result = produced;
-            deletable = produced.sources;
-            status.setText(produced.name + " enregistré dans Téléchargements / Video Segmenter.");
-            refresh();
-            preview.open(produced.output, 0);
-            post(() -> smoothScrollTo(0, review.getTop()));
+        host.startJob("Fusion en cours…", () -> {
+            try {
+                return new MergeAttempt(createMerge(ordered, false), null);
+            } catch (CopyIncompatible error) {
+                return new MergeAttempt(null, error.getMessage());
+            }
+        }, attempt -> {
+            if (attempt.result != null) {
+                showResult(attempt.result);
+                return;
+            }
+            new AlertDialog.Builder(host).setTitle("Fusion compatible")
+                    .setMessage("« " + attempt.incompatibleName + " » a des paramètres différents. "
+                            + "Pour garder l’ordre choisi, les vidéos peuvent être converties en MP4 H.264 à 30 images/s. "
+                            + "Les pistes audio sont converties en AAC stéréo.")
+                    .setNegativeButton("Annuler", null)
+                    .setPositiveButton("Convertir et fusionner", (dialog, button) ->
+                            host.startJob("Conversion et fusion en cours…", () -> createMerge(ordered, true), this::showResult))
+                    .show();
         });
     }
 
-    private Result createMerge(List<Item> ordered) throws Exception {
+    private void showResult(Result produced) {
+        clearResult();
+        result = produced;
+        deletable = produced.sources;
+        status.setText(produced.name + " enregistré dans Téléchargements / Video Segmenter.");
+        refresh();
+        preview.open(produced.output, 0);
+        post(() -> smoothScrollTo(0, review.getTop()));
+    }
+
+    private Result createMerge(List<Item> ordered, boolean normalize) throws Exception {
         File folder = Files.createTempDirectory(host.getCacheDir().toPath(), "merge-").toFile();
         boolean complete = false;
         try {
             ArrayList<File> parts = new ArrayList<>();
             ArrayList<Fingerprint> fingerprints = new ArrayList<>();
+            ArrayList<VideoEngine.Source> imported = new ArrayList<>();
             VideoEngine.Source format = null;
             List<String> signature = List.of();
             for (int i = 0; i < ordered.size(); i++) {
                 Item item = ordered.get(i);
-                File imported = new File(folder, "input" + VideoEngine.extension(item.name));
+                File inputFile = new File(folder, "input-" + i + VideoEngine.extension(item.name));
                 byte[] digest;
-                try (InputStream input = open(item.uri); OutputStream copy = Files.newOutputStream(imported.toPath())) {
+                try (InputStream input = open(item.uri); OutputStream copy = Files.newOutputStream(inputFile.toPath())) {
                     digest = digest(input, copy);
                 }
-                VideoEngine.Source source = engine.probe(imported, item.name);
+                VideoEngine.Source source = engine.probe(inputFile, item.name);
                 if (format == null) format = source;
+                Fingerprint fingerprint = new Fingerprint(item, digest);
+                fingerprints.add(fingerprint);
+                if (normalize) {
+                    imported.add(source);
+                    continue;
+                }
+
+                if (!source.video().codec().equals(format.video().codec())
+                        || !source.audio().stream().map(VideoEngine.Track::codec).collect(java.util.stream.Collectors.toList())
+                        .equals(format.audio().stream().map(VideoEngine.Track::codec).collect(java.util.stream.Collectors.toList()))) {
+                    throw new CopyIncompatible(item.name);
+                }
                 File part = new File(folder, "part-" + i + format.extension().toLowerCase(java.util.Locale.ROOT));
                 engine.mergePart(source, format, part);
-                Files.delete(imported.toPath());
+                Files.delete(inputFile.toPath());
                 List<String> partSignature = engine.mergeSignature(part);
                 if (i == 0) signature = partSignature;
-                else if (!partSignature.equals(signature)) {
-                    throw new IOException("Pistes ou paramètres incompatibles avec une fusion sans réencodage pour « " + item.name + " ».");
-                }
+                else if (!partSignature.equals(signature)) throw new CopyIncompatible(item.name);
                 parts.add(part);
-                fingerprints.add(new Fingerprint(item, digest));
             }
-            String name = format.name().substring(0, format.name().length() - format.extension().length())
-                    + "-fusion" + format.extension();
-            File output = new File(folder, "fusion" + format.extension());
-            engine.joinParts(folder, parts, format, output);
-            VideoEngine.Source verified = engine.verifyExport(format, output);
+            int audioTracks = 0;
+            if (normalize) {
+                for (VideoEngine.Source clip : imported) audioTracks = Math.max(audioTracks, clip.audio().size());
+                VideoEngine.MergeCanvas canvas = engine.mergeCanvas(format);
+                for (int i = 0; i < imported.size(); i++) {
+                    VideoEngine.Source clip = imported.get(i);
+                    File part = new File(folder, "part-" + i + ".mp4");
+                    engine.normalizeMergePart(clip, canvas, audioTracks, part);
+                    Files.delete(clip.file().toPath());
+                    parts.add(part);
+                }
+            }
+
+            String originalExtension = format.extension();
+            String extension = normalize ? ".mp4" : originalExtension;
+            String name = format.name().substring(0, format.name().length() - originalExtension.length()) + "-fusion" + extension;
+            File output = new File(folder, "fusion" + extension);
+            engine.joinParts(folder, parts, normalize ? "mp4" : format.format(), output);
+            VideoEngine.Source verified = normalize ? engine.probe(output, name) : engine.verifyExport(format, output);
+            if (normalize && (!"h264".equals(verified.video().codec()) || verified.audio().size() != audioTracks
+                    || verified.audio().stream().anyMatch(track -> !"aac".equals(track.codec())))) {
+                throw new IOException("Les pistes attendues sont absentes du fichier fusionné.");
+            }
             for (File part : parts) Files.delete(part.toPath());
             byte[] fingerprint;
             try (InputStream input = Files.newInputStream(output.toPath())) { fingerprint = digest(input, null); }

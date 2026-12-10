@@ -19,6 +19,7 @@ ffmpeg -v error -f lavfi -i testsrc2=s=160x96:r=25:d=4 \
 ffmpeg -v error -f lavfi -i testsrc2=s=96x64:r=10:d=62.3 \
   -f lavfi -i sine=sample_rate=48000:duration=62.3 \
   -c:v libx264 -g 50 -sc_threshold 0 -threads:v 2 -c:a aac "$work/long.mp4"
+ffmpeg -v error -f lavfi -i testsrc2=s=64x96:r=24:d=2 -c:v mpeg4 -an "$work/varied.mov"
 java -cp "$work:$sdk/platforms/android-35/android.jar" io.github.hhaouala.videosegmenter.VideoEngineTest "$work"
 
 python3 - "$work" <<'PY'
@@ -64,5 +65,13 @@ merged = json.loads(subprocess.check_output(
     ['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name', '-of', 'json', work / 'merged.mp4'], text=True,
 ))
 assert [track['codec_name'] for track in merged['streams']] == ['h264', 'aac']
-print('Découpe MP4/WebM, limite de 29 s et fusion sans réencodage dans l’ordre demandé vérifiées.')
+assert hashes('normalized-merge.mp4') == hashes('normalized-silent.mp4') + hashes('normalized-voiced.mp4')
+for part in ('normalized-voiced.mp4', 'normalized-silent.mp4', 'normalized-merge.mp4'):
+    result = json.loads(subprocess.check_output(
+        ['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', work / part], text=True,
+    ))
+    video, audio = result['streams']
+    assert (video['codec_name'], video['width'], video['height']) == ('h264', 96, 64)
+    assert (audio['codec_name'], audio['channels'], audio['sample_rate']) == ('aac', 2, '48000')
+print('Découpe, fusion directe et conversion de formats, dimensions et pistes audio différents vérifiées.')
 PY

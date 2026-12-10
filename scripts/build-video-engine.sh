@@ -54,7 +54,7 @@ tar --no-same-owner -xf "$build/sources/ffmpeg-$ffmpeg.tar.xz" -C "$build/work"
     --enable-parser=h264,hevc,vp8,vp9,av1,aac,mpegaudio,opus,vorbis,flac,ac3 \
     --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
     --enable-encoder=libx264,ffv1,aac,flac,alac,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_s16be,pcm_s24be \
-    --enable-filter=format,aformat,null,anull,scale,setpts,asetpts,trim,atrim,aresample,apad,concat,transpose,hflip,vflip,rotate,crop
+    --enable-filter=format,aformat,null,anull,anullsrc,fps,pad,setsar,scale,setpts,asetpts,trim,atrim,aresample,apad,concat,transpose,hflip,vflip,rotate,crop
   make -j"${VIDEO_ENGINE_JOBS:-4}" ffmpeg ffprobe
   install -m 755 ffmpeg "$root/android/jniLibs/arm64-v8a/libsegmenterffmpeg.so"
   install -m 755 ffprobe "$root/android/jniLibs/arm64-v8a/libsegmenterffprobe.so"

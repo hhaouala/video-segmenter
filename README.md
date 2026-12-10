@@ -4,7 +4,7 @@
 
 ## Installer et monter
 
-[Télécharger l’APK signé 1.2.1 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.2.1.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
+[Télécharger l’APK signé 1.2.2 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.2.2.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
 
 1. Touchez **Ouvrir** pour choisir un MP4, M4V, MOV, MKV ou WebM.
 2. Tracez un segment en glissant sur la timeline ou touchez **Ajouter** pour le créer depuis le curseur. Sélectionnez un segment sur la timeline ou dans la liste.
@@ -27,7 +27,7 @@ La découpe automatique privilégie les images clés et réserve une marge pour 
 3. Touchez **Fusionner**. Le résultat est enregistré dans `Téléchargements/Video Segmenter` et s’ouvre dans l’aperçu avec des commandes de lecture et de déplacement.
 4. Après lecture, **Confirmer le résultat** rend **Supprimer les sources** disponible. La suppression demande une confirmation distincte. L’application vérifie que la fusion enregistrée est intacte et conserve les fichiers dont le contenu a changé ou dont le fournisseur refuse la suppression.
 
-La fusion utilise la copie des flux pour préserver la qualité et conserve le conteneur et l’extension de la première vidéo. Elle accepte les pistes et paramètres compatibles et indique le fichier concerné si une incompatibilité empêche la fusion.
+La fusion directe préserve la qualité, le conteneur et l’extension de la première vidéo. Si les pistes ou les paramètres diffèrent, **Convertir et fusionner** propose un fichier MP4 avec vidéo H.264 à 30 images/s et audio AAC stéréo. Les images gardent leurs proportions dans le cadre de la première vidéo. L’application ajoute du silence là où une piste audio manque.
 
 ## Qualité et limites
 
@@ -46,8 +46,8 @@ export ANDROID_HOME=/chemin/vers/android-sdk
 gradle :app:assembleRelease
 ```
 
-Le moteur vidéo est fourni sous forme de deux exécutables Android ARM64. Les sources exactes, signatures, sommes et options de compilation sont fournies avec la livraison. FFmpeg et x264 sont distribués sous GPL v2 ou ultérieure. [Sources du moteur associé à l’APK](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.0.0-engine-source.tar.xz) · [Licence FFmpeg](https://ffmpeg.org/legal.html)
+Le moteur vidéo est fourni sous forme de deux exécutables Android ARM64. Les sources exactes, signatures, sommes et options de compilation sont fournies avec la livraison. FFmpeg et x264 sont distribués sous GPL v2 ou ultérieure. [Sources du moteur associé à l’APK](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.2.2-engine-source.tar.xz) · [Licence FFmpeg](https://ffmpeg.org/legal.html)
 
-Pour vérifier le moteur avec les exécutables FFmpeg et FFprobe du poste, lancez `./scripts/test-video-engine.sh`. Le test compare les images et les codecs des montages MP4 et WebM. Il vérifie aussi la couverture de la source et la durée de chaque fichier issu de la découpe automatique, puis compare les images de la fusion dans l’ordre passé au moteur.
+Pour vérifier le moteur avec les exécutables FFmpeg et FFprobe du poste, lancez `./scripts/test-video-engine.sh`. Le test compare les images et les codecs des montages MP4 et WebM. Il vérifie aussi la couverture de la source et la durée de chaque fichier issu de la découpe automatique, puis compare les images de la fusion dans l’ordre passé au moteur. La recette couvre aussi la conversion de fichiers aux formats, dimensions et pistes audio différents.
 
-L’interface reprend le montage et la feuille d’export de la [maquette Android Google Stitch](https://stitch.withgoogle.com/projects/5156223322678240138) et son [écran de découpage automatique](https://stitch.withgoogle.com/projects/5156223322678240138?screen=f417fc76bbe24c8a95b99bea88b98f66). [Maquette du nouvel onglet Fusionner](https://stitch.withgoogle.com/projects/5156223322678240138?screen=c0e9e80d382f42f4bf966147bda2d3ff). L’ancienne version navigateur est préservée dans [backup_webapp](https://github.com/hhaouala/video-segmenter/tree/backup_webapp).
+L’interface reprend le montage et la feuille d’export de la [maquette Android Google Stitch](https://stitch.withgoogle.com/projects/5156223322678240138) et son [écran de découpage automatique](https://stitch.withgoogle.com/projects/5156223322678240138?screen=f417fc76bbe24c8a95b99bea88b98f66). [Maquette du nouvel onglet Fusionner](https://stitch.withgoogle.com/projects/5156223322678240138?screen=c0e9e80d382f42f4bf966147bda2d3ff). [Maquette du dialogue de conversion](https://stitch.withgoogle.com/projects/5156223322678240138?screen=bf3f794a728c4b9ca5edb80bf42d151a). L’ancienne version navigateur est préservée dans [backup_webapp](https://github.com/hhaouala/video-segmenter/tree/backup_webapp).

@@ -425,6 +425,61 @@ final class VideoEngine {
         run("ffmpeg", cmd, null);
     }
 
+    record MergeCanvas(int width, int height) {}
+
+    MergeCanvas mergeCanvas(Source first) throws Exception {
+        JSONObject stream = metadata(first.file).getJSONArray("streams").getJSONObject(first.video.index);
+        double width = stream.getInt("width");
+        double height = stream.getInt("height");
+        String[] aspect = stream.optString("sample_aspect_ratio").split(":");
+        if (aspect.length == 2) {
+            double ratio = Double.parseDouble(aspect[0]) / Double.parseDouble(aspect[1]);
+            if (Double.isFinite(ratio) && ratio > 0) width *= ratio;
+        }
+        JSONArray sideData = stream.optJSONArray("side_data_list");
+        if (sideData != null) {
+            for (int i = 0; i < sideData.length(); i++) {
+                int rotation = sideData.getJSONObject(i).optInt("rotation", 0);
+                if (Math.abs(rotation) % 180 == 90) {
+                    double originalWidth = width;
+                    width = height;
+                    height = originalWidth;
+                    break;
+                }
+            }
+        }
+        double scale = Math.min(1, 1920 / Math.max(width, height));
+        return new MergeCanvas(Math.max(2, (int) (width * scale / 2) * 2),
+                Math.max(2, (int) (height * scale / 2) * 2));
+    }
+
+    void normalizeMergePart(Source clip, MergeCanvas canvas, int audioTracks, File output) throws Exception {
+        ArrayList<String> cmd = ffmpeg();
+        cmd.addAll(List.of("-filter_complex_threads", "2", "-threads", "2"));
+        addInput(cmd, clip.file);
+        int width = canvas.width;
+        int height = canvas.height;
+        String length = seconds(clip.duration * 1000);
+        String fit = "scale=w='max(2,min(" + width + ",trunc(" + height + "*dar/2)*2))'"
+                + ":h='max(2,min(" + height + ",trunc(" + width + "/dar/2)*2))'";
+        ArrayList<String> filters = new ArrayList<>();
+        filters.add("[0:" + clip.video.index + "]" + fit + ",setsar=1,format=yuv420p,pad="
+                + width + ":" + height + ":(ow-iw)/2:(oh-ih)/2,fps=30[v]");
+        for (int i = 0; i < audioTracks; i++) {
+            String audio = i < clip.audio.size()
+                    ? "[0:" + clip.audio.get(i).index + "]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,apad"
+                    : "anullsrc=r=48000:cl=stereo";
+            filters.add(audio + ",atrim=duration=" + length + "[a" + i + "]");
+        }
+        cmd.addAll(List.of("-filter_complex", String.join(";", filters), "-map", "[v]", "-map_metadata", "-1", "-map_chapters", "-1",
+                "-c:v", "libx264", "-threads:v", "3", "-preset", "veryfast", "-crf", "18",
+                "-profile:v", "high", "-g", "60", "-video_track_timescale", "90000"));
+        for (int i = 0; i < audioTracks; i++) cmd.addAll(List.of("-map", "[a" + i + "]"));
+        if (audioTracks > 0) cmd.addAll(List.of("-c:a", "aac", "-b:a", "192k", "-shortest"));
+        cmd.addAll(List.of("-t", length, "-f", "mp4", output.getAbsolutePath()));
+        run("ffmpeg", cmd, null);
+    }
+
     List<String> mergeSignature(File file) throws Exception {
         JSONArray streams = metadata(file).getJSONArray("streams");
         ArrayList<String> signature = new ArrayList<>();
@@ -442,7 +497,7 @@ final class VideoEngine {
         return signature;
     }
 
-    void joinParts(File folder, List<File> clips, Source format, File output) throws Exception {
+    void joinParts(File folder, List<File> clips, String format, File output) throws Exception {
         StringBuilder contents = new StringBuilder("ffconcat version 1.0\n");
         for (File clip : clips) contents.append("file '").append(clip.getName()).append("'\n");
         File list = new File(folder, "merge.ffconcat");
@@ -451,7 +506,7 @@ final class VideoEngine {
         command.remove("-xerror");
         command.addAll(List.of("-f", "concat", "-safe", "1", "-protocol_whitelist", "file",
                 "-i", list.getAbsolutePath(), "-map", "0", "-map_chapters", "-1", "-c", "copy",
-                "-f", format.format(), output.getAbsolutePath()));
+                "-f", format, output.getAbsolutePath()));
         run("ffmpeg", command, null);
     }
 
