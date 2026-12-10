@@ -638,18 +638,43 @@ public final class MainActivity extends Activity {
         return "video/mp4";
     }
 
+    interface JobProgress {
+        void update(String message, int percent);
+    }
+
+    interface TrackedJob<T> {
+        T run(JobProgress progress) throws Exception;
+    }
+
     <T> void startJob(String message, Job<T> action, Consumer<T> done) {
+        startJob(message, false, progress -> action.run(), done);
+    }
+
+    <T> void startTrackedJob(String message, TrackedJob<T> action, Consumer<T> done) {
+        startJob(message, true, action, done);
+    }
+
+    private <T> void startJob(String message, boolean tracked, TrackedJob<T> action, Consumer<T> done) {
         if (busy || isFinishing() || isDestroyed()) return;
         busy = true;
         status.setText("");
         engine.resetCancellation();
         updateControls();
-        LinearLayout display = row();
+        LinearLayout display = tracked ? column() : row();
         display.setPadding(dp(20), dp(12), dp(20), dp(12));
-        display.addView(new ProgressBar(this), new LinearLayout.LayoutParams(dp(26), dp(26)));
         TextView explanation = label(message, 14, TEXT, false);
-        explanation.setPadding(dp(14), 0, 0, 0);
-        display.addView(explanation, weight());
+        ProgressBar bar = tracked ? new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+                : new ProgressBar(this);
+        if (tracked) {
+            bar.setIndeterminate(false);
+            bar.setMax(100);
+            display.addView(explanation, full());
+            display.addView(bar, full());
+        } else {
+            display.addView(bar, new LinearLayout.LayoutParams(dp(26), dp(26)));
+            explanation.setPadding(dp(14), 0, 0, 0);
+            display.addView(explanation, weight());
+        }
         progress = new AlertDialog.Builder(this).setTitle("Video Segmenter").setView(display)
                 .setNegativeButton("Annuler", null).setCancelable(false).create();
         progress.show();
@@ -659,9 +684,15 @@ public final class MainActivity extends Activity {
             engine.cancel();
         });
 
+        AlertDialog jobDialog = progress;
+        JobProgress report = (stage, percent) -> runOnUiThread(() -> {
+            if (progress != jobDialog || !jobDialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled()) return;
+            explanation.setText(stage + " · " + percent + " %");
+            bar.setProgress(percent);
+        });
         worker.execute(() -> {
             try {
-                T value = action.run();
+                T value = action.run(report);
                 runOnUiThread(() -> { if (finishJob()) done.accept(value); });
             } catch (Exception error) {
                 Log.w("VideoSegmenter", message + " " + error.getClass().getSimpleName());

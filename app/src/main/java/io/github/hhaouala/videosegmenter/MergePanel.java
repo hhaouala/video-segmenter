@@ -22,6 +22,11 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Date;
@@ -39,11 +44,7 @@ final class MergePanel extends ScrollView {
 
     private record Item(Uri uri, String name, long time, String dateLabel) {}
     private record Fingerprint(Item item, byte[] digest) {}
-    private record MergeAttempt(Result result, String incompatibleName) {}
-
-    private static final class CopyIncompatible extends IOException {
-        CopyIncompatible(String file) { super(file); }
-    }
+    private record Prepared(File folder, MergePlanner.Plan plan, List<Fingerprint> sources) {}
     private record Result(File output, Uri saved, byte[] digest, long duration,
                           List<Fingerprint> sources, String name) {}
     private record Deletion(int count, List<Fingerprint> remaining) {}
@@ -59,6 +60,7 @@ final class MergePanel extends ScrollView {
     private List<Item> items = List.of();
     private List<Fingerprint> deletable = List.of();
     private Result result;
+    private Prepared pendingPreparation;
     private boolean played, confirmed, triedProxy;
 
     MergePanel(MainActivity host, VideoEngine engine) {
@@ -195,24 +197,29 @@ final class MergePanel extends ScrollView {
         if (items.size() < 2) return;
         pause();
         List<Item> ordered = items;
-        host.startJob("Fusion en cours…", () -> {
-            try {
-                return new MergeAttempt(createMerge(ordered, false), null);
-            } catch (CopyIncompatible error) {
-                return new MergeAttempt(null, error.getMessage());
-            }
-        }, attempt -> {
-            if (attempt.result != null) {
-                showResult(attempt.result);
+        host.startTrackedJob("Analyse des pistes…", progress -> prepare(ordered, progress), prepared -> {
+            MergePlanner.Plan plan = prepared.plan;
+            if (plan.conversionCount() == 0) {
+                export(prepared);
                 return;
             }
+            pendingPreparation = prepared;
             new AlertDialog.Builder(host).setTitle("Fusion compatible")
-                    .setMessage("« " + attempt.incompatibleName + " » a des paramètres différents. "
-                            + "Pour garder l’ordre choisi, les vidéos peuvent être converties en MP4 H.264 à 30 images/s. "
-                            + "Les pistes audio sont converties en AAC stéréo.")
+                    .setMessage(plan.videoConversions() + " vidéo(s) à réencoder · "
+                            + plan.audioOnlyConversions() + " segment(s) avec audio à adapter · "
+                            + (ordered.size() - plan.conversionCount()) + " segment(s) à copier.\n\n"
+                            + "Fichier de sortie " + plan.extension())
                     .setNegativeButton("Annuler", null)
-                    .setPositiveButton("Convertir et fusionner", (dialog, button) ->
-                            host.startJob("Conversion et fusion en cours…", () -> createMerge(ordered, true), this::showResult))
+                    .setPositiveButton("Convertir et fusionner", (dialog, button) -> {
+                        pendingPreparation = null;
+                        export(prepared);
+                    })
+                    .setOnDismissListener(dialog -> {
+                        if (pendingPreparation == prepared) {
+                            pendingPreparation = null;
+                            MainActivity.deleteTree(prepared.folder);
+                        }
+                    })
                     .show();
         });
     }
@@ -227,76 +234,134 @@ final class MergePanel extends ScrollView {
         post(() -> smoothScrollTo(0, review.getTop()));
     }
 
-    private Result createMerge(List<Item> ordered, boolean normalize) throws Exception {
+    private Prepared prepare(List<Item> ordered, MainActivity.JobProgress progress) throws Exception {
         File folder = Files.createTempDirectory(host.getCacheDir().toPath(), "merge-").toFile();
         boolean complete = false;
         try {
-            ArrayList<File> parts = new ArrayList<>();
-            ArrayList<Fingerprint> fingerprints = new ArrayList<>();
-            ArrayList<VideoEngine.Source> imported = new ArrayList<>();
-            VideoEngine.Source format = null;
-            List<String> signature = List.of();
-            for (int i = 0; i < ordered.size(); i++) {
+            ArrayList<Fingerprint> sources = new ArrayList<>();
+            ArrayList<MergePlanner.Clip> clips = new ArrayList<>();
+            int total = ordered.size();
+            for (int i = 0; i < total; i++) {
+                progress.update("Import et analyse des pistes · " + i + " / " + total, 100 * i / total);
                 Item item = ordered.get(i);
                 File inputFile = new File(folder, "input-" + i + VideoEngine.extension(item.name));
-                byte[] digest;
+                byte[] fingerprint;
                 try (InputStream input = open(item.uri); OutputStream copy = Files.newOutputStream(inputFile.toPath())) {
-                    digest = digest(input, copy);
+                    fingerprint = digest(input, copy);
                 }
-                VideoEngine.Source source = engine.probe(inputFile, item.name);
-                if (format == null) format = source;
-                Fingerprint fingerprint = new Fingerprint(item, digest);
-                fingerprints.add(fingerprint);
-                if (normalize) {
-                    imported.add(source);
-                    continue;
-                }
-
-                if (!source.video().codec().equals(format.video().codec())
-                        || !source.audio().stream().map(VideoEngine.Track::codec).collect(java.util.stream.Collectors.toList())
-                        .equals(format.audio().stream().map(VideoEngine.Track::codec).collect(java.util.stream.Collectors.toList()))) {
-                    throw new CopyIncompatible(item.name);
-                }
-                File part = new File(folder, "part-" + i + format.extension().toLowerCase(java.util.Locale.ROOT));
-                engine.mergePart(source, format, part);
-                Files.delete(inputFile.toPath());
-                List<String> partSignature = engine.mergeSignature(part);
-                if (i == 0) signature = partSignature;
-                else if (!partSignature.equals(signature)) throw new CopyIncompatible(item.name);
-                parts.add(part);
+                sources.add(new Fingerprint(item, fingerprint));
+                clips.add(engine.probeMerge(inputFile, item.name));
             }
-            int audioTracks = 0;
-            if (normalize) {
-                for (VideoEngine.Source clip : imported) audioTracks = Math.max(audioTracks, clip.audio().size());
-                VideoEngine.MergeCanvas canvas = engine.mergeCanvas(format);
-                for (int i = 0; i < imported.size(); i++) {
-                    VideoEngine.Source clip = imported.get(i);
-                    File part = new File(folder, "part-" + i + ".mp4");
-                    engine.normalizeMergePart(clip, canvas, audioTracks, part);
-                    Files.delete(clip.file().toPath());
-                    parts.add(part);
-                }
-            }
-
-            String originalExtension = format.extension();
-            String extension = normalize ? ".mp4" : originalExtension;
-            String name = format.name().substring(0, format.name().length() - originalExtension.length()) + "-fusion" + extension;
-            File output = new File(folder, "fusion" + extension);
-            engine.joinParts(folder, parts, normalize ? "mp4" : format.format(), output);
-            VideoEngine.Source verified = normalize ? engine.probe(output, name) : engine.verifyExport(format, output);
-            if (normalize && (!"h264".equals(verified.video().codec()) || verified.audio().size() != audioTracks
-                    || verified.audio().stream().anyMatch(track -> !"aac".equals(track.codec())))) {
-                throw new IOException("Les pistes attendues sont absentes du fichier fusionné.");
-            }
-            for (File part : parts) Files.delete(part.toPath());
-            byte[] fingerprint;
-            try (InputStream input = Files.newInputStream(output.toPath())) { fingerprint = digest(input, null); }
-            Uri saved = host.saveDownload(output, name);
+            engine.checkCancelled();
+            MergePlanner.Plan plan = MergePlanner.plan(clips);
             complete = true;
-            return new Result(output, saved, fingerprint, verified.duration(), fingerprints, name);
+            return new Prepared(folder, plan, sources);
         } finally {
             if (!complete) MainActivity.deleteTree(folder);
         }
+    }
+
+    private void export(Prepared prepared) {
+        host.startTrackedJob("Préparation des segments…", progress -> createMerge(prepared, progress), this::showResult);
+    }
+
+    private Result createMerge(Prepared prepared, MainActivity.JobProgress progress) throws Exception {
+        boolean complete = false;
+        File folder = prepared.folder;
+        MergePlanner.Plan plan = prepared.plan;
+        try {
+            List<File> parts = prepareParts(prepared, progress);
+            VideoEngine.Source first = plan.parts().get(0).clip().source();
+            String name = first.name().substring(0, first.name().length() - first.extension().length())
+                    + "-fusion" + plan.extension();
+            File output = new File(folder, "fusion" + plan.extension());
+            long expectedDuration = plan.parts().stream().mapToLong(part -> part.clip().source().duration()).sum();
+            progress.update("Assemblage des segments…", 80);
+            engine.joinParts(folder, parts, plan.container(), output, milliseconds -> {
+                int percent = 80 + (int) Math.min(15, 15.0 * Math.max(0, milliseconds) / expectedDuration);
+                progress.update("Assemblage des segments…", percent);
+            });
+            VideoEngine.Source verified = engine.probe(output, name);
+            if (!plan.videoCodec().equals(verified.video().codec()) || verified.audio().size() != plan.audio().size()) {
+                throw new IOException("Les pistes attendues sont absentes du fichier fusionné.");
+            }
+            for (int i = 0; i < verified.audio().size(); i++) {
+                if (!verified.audio().get(i).codec().equals(plan.audio().get(i).codec())) {
+                    throw new IOException("Le codec audio attendu est absent du fichier fusionné.");
+                }
+            }
+            for (File part : parts) Files.delete(part.toPath());
+            progress.update("Vérification et enregistrement…", 96);
+            byte[] fingerprint;
+            try (InputStream input = Files.newInputStream(output.toPath())) { fingerprint = digest(input, null); }
+            Uri saved = host.saveDownload(output, name);
+            progress.update("Fusion terminée", 100);
+            complete = true;
+            return new Result(output, saved, fingerprint, verified.duration(), prepared.sources, name);
+        } finally {
+            if (!complete) MainActivity.deleteTree(folder);
+        }
+    }
+
+    private List<File> prepareParts(Prepared prepared, MainActivity.JobProgress progress) throws Exception {
+        MergePlanner.Plan plan = prepared.plan;
+        int workers = Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors()));
+        ExecutorService pool = Executors.newFixedThreadPool(workers);
+        ExecutorCompletionService<Void> tasks = new ExecutorCompletionService<>(pool);
+        ArrayList<File> files = new ArrayList<>();
+        long[] durations = plan.parts().stream().mapToLong(part -> part.clip().source().duration()).toArray();
+        long totalDuration = Arrays.stream(durations).sum();
+        long[] processed = new long[durations.length];
+        int[] completed = {0, 0};
+        boolean success = false;
+        try {
+            progress.update("Préparation des segments · 0 / " + durations.length, 0);
+            for (int i = 0; i < durations.length; i++) {
+                final int index = i;
+                MergePlanner.Part part = plan.parts().get(i);
+                File output = new File(prepared.folder, "part-" + i + plan.extension().toLowerCase(java.util.Locale.ROOT));
+                files.add(output);
+                tasks.submit(() -> {
+                    engine.prepareMergePart(plan, part, output, milliseconds -> {
+                        synchronized (processed) {
+                            processed[index] = Math.min(durations[index], Math.max(processed[index], milliseconds));
+                            reportPreparation(progress, processed, completed, plan.conversionCount(), totalDuration);
+                        }
+                    });
+                    Files.delete(part.clip().source().file().toPath());
+                    synchronized (processed) {
+                        processed[index] = durations[index];
+                        completed[0]++;
+                        if (part.converts()) completed[1]++;
+                        reportPreparation(progress, processed, completed, plan.conversionCount(), totalDuration);
+                    }
+                    return null;
+                });
+            }
+            for (int i = 0; i < durations.length; i++) tasks.take().get();
+            success = true;
+            return files;
+        } catch (ExecutionException error) {
+            if (error.getCause() instanceof Exception cause) throw cause;
+            throw error;
+        } finally {
+            if (!success) engine.cancel();
+            pool.shutdownNow();
+            boolean interrupted = false;
+            while (!pool.isTerminated()) {
+                try { pool.awaitTermination(1, TimeUnit.SECONDS); }
+                catch (InterruptedException error) { interrupted = true; }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    private void reportPreparation(MainActivity.JobProgress progress, long[] processed,
+                                   int[] completed, int conversions, long totalDuration) {
+        int percent = (int) (80.0 * Arrays.stream(processed).sum() / Math.max(1, totalDuration));
+        String text = "Segments prêts · " + completed[0] + " / " + processed.length;
+        if (conversions > 0) text += "\nConversions terminées · " + completed[1] + " / " + conversions;
+        progress.update(text, percent);
     }
 
     private InputStream open(Uri uri) throws IOException {
@@ -435,5 +500,11 @@ final class MergePanel extends ScrollView {
         played = confirmed = triedProxy = false;
     }
 
-    void close() { clearResult(); }
+    void close() {
+        clearResult();
+        if (pendingPreparation != null) {
+            MainActivity.deleteTree(pendingPreparation.folder);
+            pendingPreparation = null;
+        }
+    }
 }

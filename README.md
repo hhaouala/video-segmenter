@@ -4,7 +4,7 @@
 
 ## Installer et monter
 
-[Télécharger l’APK signé 1.2.2 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.2.2.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
+[Télécharger l’APK signé 1.3.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.3.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
 
 1. Touchez **Ouvrir** pour choisir un MP4, M4V, MOV, MKV ou WebM.
 2. Tracez un segment en glissant sur la timeline ou touchez **Ajouter** pour le créer depuis le curseur. Sélectionnez un segment sur la timeline ou dans la liste.
@@ -27,7 +27,9 @@ La découpe automatique privilégie les images clés et réserve une marge pour 
 3. Touchez **Fusionner**. Le résultat est enregistré dans `Téléchargements/Video Segmenter` et s’ouvre dans l’aperçu avec des commandes de lecture et de déplacement.
 4. Après lecture, **Confirmer le résultat** rend **Supprimer les sources** disponible. La suppression demande une confirmation distincte. L’application vérifie que la fusion enregistrée est intacte et conserve les fichiers dont le contenu a changé ou dont le fournisseur refuse la suppression.
 
-La fusion directe préserve la qualité, le conteneur et l’extension de la première vidéo. Si les pistes ou les paramètres diffèrent, **Convertir et fusionner** propose un fichier MP4 avec vidéo H.264 à 30 images/s et audio AAC stéréo. Les images gardent leurs proportions dans le cadre de la première vidéo. L’application ajoute du silence là où une piste audio manque.
+L’application importe et analyse les pistes une seule fois. La fusion directe préserve la qualité, le conteneur et l’extension de la première vidéo. Pour les fichiers hétérogènes, l’application choisit des paramètres communs qui évitent de réencoder les séquences compatibles les plus longues. Elle peut compléter une piste audio manquante par du silence tout en copiant la vidéo. Si un réencodage vidéo s’impose, le moteur produit du H.264 et garde les proportions avec des bandes si nécessaire. L’audio réencodé utilise l’AAC. La boîte de confirmation indique le nombre de vidéos à réencoder, de segments dont seul l’audio change, et de segments copiés.
+
+Jusqu’à deux segments sont préparés en parallèle. Le suivi indique les fichiers analysés, les segments prêts, les conversions terminées, puis l’avancement de l’assemblage. L’ordre de fusion suit la liste. [Maquette du suivi de progression](https://stitch.withgoogle.com/projects/5156223322678240138?screen=78a4addcd3674e88889295814446941b)
 
 ## Qualité et limites
 

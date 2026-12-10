@@ -50,7 +50,7 @@ final class VideoEngine {
     }
 
     private final String binaries;
-    private Process active;
+    private final java.util.Set<Process> active = new java.util.HashSet<>();
     private boolean cancelled;
 
     VideoEngine(String binaries) {
@@ -61,7 +61,7 @@ final class VideoEngine {
 
     synchronized void cancel() {
         cancelled = true;
-        if (active != null) active.destroyForcibly();
+        for (Process process : active) process.destroyForcibly();
     }
 
     synchronized void checkCancelled() throws IOException {
@@ -78,7 +78,7 @@ final class VideoEngine {
         synchronized (this) {
             checkCancelled();
             process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            active = process;
+            active.add(process);
         }
         try {
             StringBuilder tail = new StringBuilder();
@@ -95,7 +95,7 @@ final class VideoEngine {
             if (result != 0) throw new IOException(tail.isEmpty() ? "Le moteur vidéo a interrompu le traitement." : tail.toString().trim());
         } finally {
             if (process.isAlive()) process.destroyForcibly();
-            synchronized (this) { active = null; }
+            synchronized (this) { active.remove(process); }
         }
     }
 
@@ -118,7 +118,10 @@ final class VideoEngine {
     }
 
     Source probe(File file, String name) throws Exception {
-        JSONObject data = metadata(file);
+        return source(metadata(file), file, name);
+    }
+
+    private Source source(JSONObject data, File file, String name) throws Exception {
         JSONObject format = data.getJSONObject("format");
         double duration = format.optDouble("duration");
         if (!Double.isFinite(duration) || duration <= 0) throw new IOException("La durée de cette vidéo est introuvable.");
@@ -414,100 +417,122 @@ final class VideoEngine {
         run("ffmpeg", cmd, null);
     }
 
-    void mergePart(Source clip, Source outputFormat, File output) throws Exception {
-        ArrayList<String> cmd = ffmpeg();
-        addInput(cmd, clip.file);
-        mapSource(cmd, clip);
-        if ("mp4".equals(outputFormat.format()) || "mov".equals(outputFormat.format())) {
-            cmd.addAll(List.of("-video_track_timescale", "90000"));
-        }
-        cmd.addAll(List.of("-f", outputFormat.format(), output.getAbsolutePath()));
-        run("ffmpeg", cmd, null);
-    }
-
-    record MergeCanvas(int width, int height) {}
-
-    MergeCanvas mergeCanvas(Source first) throws Exception {
-        JSONObject stream = metadata(first.file).getJSONArray("streams").getJSONObject(first.video.index);
-        double width = stream.getInt("width");
-        double height = stream.getInt("height");
-        String[] aspect = stream.optString("sample_aspect_ratio").split(":");
-        if (aspect.length == 2) {
-            double ratio = Double.parseDouble(aspect[0]) / Double.parseDouble(aspect[1]);
-            if (Double.isFinite(ratio) && ratio > 0) width *= ratio;
-        }
-        JSONArray sideData = stream.optJSONArray("side_data_list");
+    MergePlanner.Clip probeMerge(File file, String name) throws Exception {
+        JSONObject data = metadata(file);
+        Source source = source(data, file, name);
+        JSONArray streams = data.getJSONArray("streams");
+        JSONObject video = streams.getJSONObject(source.video.index);
+        int rotation = 0;
+        JSONArray sideData = video.optJSONArray("side_data_list");
         if (sideData != null) {
             for (int i = 0; i < sideData.length(); i++) {
-                int rotation = sideData.getJSONObject(i).optInt("rotation", 0);
-                if (Math.abs(rotation) % 180 == 90) {
-                    double originalWidth = width;
-                    width = height;
-                    height = originalWidth;
-                    break;
-                }
+                rotation = sideData.getJSONObject(i).optInt("rotation", rotation);
             }
         }
-        double scale = Math.min(1, 1920 / Math.max(width, height));
-        return new MergeCanvas(Math.max(2, (int) (width * scale / 2) * 2),
-                Math.max(2, (int) (height * scale / 2) * 2));
+        String properties = properties(video, List.of("field_order", "color_range", "color_space", "color_transfer",
+                "color_primaries", "side_data_list"));
+        // The concat demuxer inserts H.264 parameter sets at clip boundaries.
+        if (!"h264".equals(source.video.codec)) properties += video.optString("extradata_hash");
+        String aspect = video.optString("sample_aspect_ratio");
+        if (List.of("", "N/A", "0:1").contains(aspect)) aspect = "1:1";
+        MergePlanner.Video picture = new MergePlanner.Video(source.video.codec, video.optString("profile"),
+                video.getInt("width"), video.getInt("height"), source.video.pixelFormat,
+                aspect, rotation, properties);
+        ArrayList<MergePlanner.Audio> audio = new ArrayList<>();
+        for (Track track : source.audio) {
+            JSONObject stream = streams.getJSONObject(track.index);
+            String layout = stream.optString("channel_layout");
+            String profile = stream.optString("profile");
+            int channels = stream.optInt("channels");
+            boolean plainAac = "aac".equals(track.codec) && "LC".equals(profile)
+                    && ("mono".equals(layout) || "stereo".equals(layout));
+            String parameters = plainAac ? "" : properties(stream, List.of("channel_layout", "extradata_hash", "sample_fmt"));
+            audio.add(new MergePlanner.Audio(track.codec, profile, stream.optInt("sample_rate"), channels, parameters));
+        }
+        return new MergePlanner.Clip(source, picture, audio);
     }
 
-    void normalizeMergePart(Source clip, MergeCanvas canvas, int audioTracks, File output) throws Exception {
+    private static String properties(JSONObject stream, List<String> keys) {
+        JSONArray values = new JSONArray();
+        for (String key : keys) values.put(stream.optString(key));
+        return values.toString();
+    }
+
+    void prepareMergePart(MergePlanner.Plan plan, MergePlanner.Part part, File output,
+                          java.util.function.LongConsumer progress) throws Exception {
+        Source clip = part.clip().source();
         ArrayList<String> cmd = ffmpeg();
-        cmd.addAll(List.of("-filter_complex_threads", "2", "-threads", "2"));
+        cmd.addAll(List.of("-progress", "pipe:1", "-filter_complex_threads", "1", "-threads", "1"));
         addInput(cmd, clip.file);
-        int width = canvas.width;
-        int height = canvas.height;
         String length = seconds(clip.duration * 1000);
-        String fit = "scale=w='max(2,min(" + width + ",trunc(" + height + "*dar/2)*2))'"
-                + ":h='max(2,min(" + height + ",trunc(" + width + "/dar/2)*2))'";
         ArrayList<String> filters = new ArrayList<>();
-        filters.add("[0:" + clip.video.index + "]" + fit + ",setsar=1,format=yuv420p,pad="
-                + width + ":" + height + ":(ow-iw)/2:(oh-ih)/2,fps=30[v]");
-        for (int i = 0; i < audioTracks; i++) {
-            String audio = i < clip.audio.size()
-                    ? "[0:" + clip.audio.get(i).index + "]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,apad"
-                    : "anullsrc=r=48000:cl=stereo";
-            filters.add(audio + ",atrim=duration=" + length + "[a" + i + "]");
+        ArrayList<String> maps = new ArrayList<>();
+        ArrayList<String> codecs = new ArrayList<>();
+        if (part.reencodeVideo()) {
+            int width = plan.width();
+            int height = plan.height();
+            String fit = "scale=w='max(2,min(" + width + ",trunc(" + height + "*dar/2)*2))'"
+                    + ":h='max(2,min(" + height + ",trunc(" + width + "/dar/2)*2))'";
+            filters.add("[0:" + clip.video.index + "]" + fit + ",setsar=1,format=yuv420p,pad="
+                    + width + ":" + height + ":(ow-iw)/2:(oh-ih)/2,fps=30[v]");
+            maps.addAll(List.of("-map", "[v]"));
+            codecs.addAll(List.of("-c:v", "libx264", "-threads:v", "2", "-preset", "veryfast", "-crf", "18",
+                    "-profile:v", plan.profile(), "-g", "60"));
+        } else {
+            maps.addAll(List.of("-map", "0:" + clip.video.index));
+            codecs.addAll(List.of("-c:v", "copy"));
         }
-        cmd.addAll(List.of("-filter_complex", String.join(";", filters), "-map", "[v]", "-map_metadata", "-1", "-map_chapters", "-1",
-                "-c:v", "libx264", "-threads:v", "3", "-preset", "veryfast", "-crf", "18",
-                "-profile:v", "high", "-g", "60", "-video_track_timescale", "90000"));
-        for (int i = 0; i < audioTracks; i++) cmd.addAll(List.of("-map", "[a" + i + "]"));
-        if (audioTracks > 0) cmd.addAll(List.of("-c:a", "aac", "-b:a", "192k", "-shortest"));
-        cmd.addAll(List.of("-t", length, "-f", "mp4", output.getAbsolutePath()));
-        run("ffmpeg", cmd, null);
-    }
 
-    List<String> mergeSignature(File file) throws Exception {
-        JSONArray streams = metadata(file).getJSONArray("streams");
-        ArrayList<String> signature = new ArrayList<>();
-        for (int i = 0; i < streams.length(); i++) {
-            JSONObject track = streams.getJSONObject(i);
-            JSONArray fields = new JSONArray();
-            for (String field : List.of("codec_type", "codec_name", "format", "profile", "extradata_hash",
-                    "width", "height", "pix_fmt", "sample_aspect_ratio", "field_order", "color_range",
-                    "color_space", "color_transfer", "color_primaries", "sample_rate", "channels",
-                    "channel_layout", "time_base", "side_data_list")) {
-                fields.put(track.optString(field, ""));
+        for (int i = 0; i < part.audio().size(); i++) {
+            MergePlanner.AudioAction action = part.audio().get(i);
+            if (!action.reencode()) {
+                maps.addAll(List.of("-map", "0:" + clip.audio.get(i).index));
+                codecs.addAll(List.of("-c:a:" + i, "copy"));
+                continue;
             }
-            signature.add(fields.toString());
+            MergePlanner.Audio target = action.output();
+            String layout = target.channels() == 1 ? "mono" : "stereo";
+            String audio = i < clip.audio.size()
+                    ? "[0:" + clip.audio.get(i).index + "]aresample=" + target.rate()
+                        + ":async=1:first_pts=0,aformat=channel_layouts=" + layout + ",apad"
+                    : "anullsrc=r=" + target.rate() + ":cl=" + layout;
+            filters.add(audio + ",atrim=duration=" + length + "[a" + i + "]");
+            maps.addAll(List.of("-map", "[a" + i + "]"));
+            codecs.addAll(List.of("-c:a:" + i, "aac", "-b:a:" + i, "192k"));
         }
-        return signature;
+        if (!filters.isEmpty()) cmd.addAll(List.of("-filter_complex", String.join(";", filters)));
+        cmd.addAll(maps);
+        cmd.addAll(codecs);
+        cmd.addAll(List.of("-map_chapters", "-1"));
+        if (List.of("mp4", "mov").contains(plan.container())) cmd.addAll(List.of("-video_track_timescale", "90000"));
+        cmd.addAll(List.of("-f", plan.container(), output.getAbsolutePath()));
+        runWithProgress(cmd, progress);
     }
 
     void joinParts(File folder, List<File> clips, String format, File output) throws Exception {
+        joinParts(folder, clips, format, output, null);
+    }
+
+    void joinParts(File folder, List<File> clips, String format, File output,
+                   java.util.function.LongConsumer progress) throws Exception {
         StringBuilder contents = new StringBuilder("ffconcat version 1.0\n");
         for (File clip : clips) contents.append("file '").append(clip.getName()).append("'\n");
         File list = new File(folder, "merge.ffconcat");
         Files.write(list.toPath(), contents.toString().getBytes(StandardCharsets.UTF_8));
         ArrayList<String> command = ffmpeg();
         command.remove("-xerror");
-        command.addAll(List.of("-f", "concat", "-safe", "1", "-protocol_whitelist", "file",
+        command.addAll(List.of("-progress", "pipe:1", "-f", "concat", "-safe", "1", "-protocol_whitelist", "file",
                 "-i", list.getAbsolutePath(), "-map", "0", "-map_chapters", "-1", "-c", "copy",
                 "-f", format, output.getAbsolutePath()));
-        run("ffmpeg", command, null);
+        runWithProgress(command, progress);
+    }
+
+    private void runWithProgress(List<String> cmd, java.util.function.LongConsumer progress) throws Exception {
+        run("ffmpeg", cmd, line -> {
+            if (progress != null && line.startsWith("out_time_us=") && !line.endsWith("N/A")) {
+                progress.accept(Long.parseLong(line.substring("out_time_us=".length())) / 1000);
+            }
+        });
     }
 
     void verifyPartLength(File output, int number) throws Exception {

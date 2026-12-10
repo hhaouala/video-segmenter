@@ -60,16 +60,24 @@ public final class VideoEngineTest {
             engine.verifyPartLength(output, i + 1);
         }
 
-        ArrayList<File> mergeInputs = new ArrayList<>();
+        var picture = new MergePlanner.Video("h264", "High", 96, 64, "yuv420p", "1:1", 0, "");
+        var sound = new MergePlanner.Audio("aac", "LC", 48000, 1, "");
+        ArrayList<MergePlanner.Clip> mergeClips = new ArrayList<>();
         for (int i : new int[]{2, 0, 1}) {
             File input = new File(folder, "auto-" + i + ".mp4");
             VideoEngine.Source clip = new VideoEngine.Source(input.getName(), input, ".mp4", 1, 0,
                     longVideo.video(), longVideo.audio());
+            mergeClips.add(new MergePlanner.Clip(clip, picture, List.of(sound)));
+        }
+        var copyPlan = MergePlanner.plan(mergeClips);
+        if (copyPlan.conversionCount() != 0) throw new AssertionError(copyPlan);
+        ArrayList<File> mergeInputs = new ArrayList<>();
+        for (int i = 0; i < mergeClips.size(); i++) {
             File part = new File(folder, "merge-part-" + i + ".mp4");
-            engine.mergePart(clip, longVideo, part);
+            engine.prepareMergePart(copyPlan, copyPlan.parts().get(i), part, null);
             mergeInputs.add(part);
         }
-        engine.joinParts(folder, mergeInputs, longVideo.format(), new File(folder, "merged.mp4"));
+        engine.joinParts(folder, mergeInputs, copyPlan.container(), new File(folder, "merged.mp4"));
 
         var sparseIndex = new VideoEngine.Timeline(
                 List.of(longIndex.keys().get(0), longIndex.keys().get(longIndex.keys().size() - 1)), longIndex.timestamps());
@@ -92,11 +100,39 @@ public final class VideoEngineTest {
         File variedInput = new File(folder, "varied.mov");
         VideoEngine.Source varied = new VideoEngine.Source(variedInput.getName(), variedInput, ".mov", 2000, 0,
                 new VideoEngine.Track(0, "mpeg4", "yuv420p"), List.of());
+        File soundless = new File(folder, "soundless.mp4");
+        VideoEngine.Source noSound = new VideoEngine.Source(soundless.getName(), soundless, ".mp4", 2100, 0,
+                longVideo.video(), List.of());
+        var portrait = new MergePlanner.Video("mpeg4", "Simple Profile", 64, 96, "yuv420p", "1:1", 0, "");
+        var plan = MergePlanner.plan(List.of(new MergePlanner.Clip(varied, portrait, List.of()),
+                new MergePlanner.Clip(longVideo, picture, List.of(sound)), new MergePlanner.Clip(noSound, picture, List.of())));
+        if (plan.videoConversions() != 1 || plan.audioOnlyConversions() != 1
+                || !plan.parts().get(0).reencodeVideo() || plan.parts().get(1).converts()
+                || plan.parts().get(2).reencodeVideo() || plan.audio().get(0).channels() != 1)
+            throw new AssertionError(plan);
+
         File voiced = new File(folder, "normalized-voiced.mp4");
         File silent = new File(folder, "normalized-silent.mp4");
-        VideoEngine.MergeCanvas canvas = new VideoEngine.MergeCanvas(96, 64);
-        engine.normalizeMergePart(longVideo, canvas, 1, voiced);
-        engine.normalizeMergePart(varied, canvas, 1, silent);
-        engine.joinParts(folder, List.of(silent, voiced), "mp4", new File(folder, "normalized-merge.mp4"));
+        File padded = new File(folder, "normalized-padded.mp4");
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var progress = new java.util.concurrent.atomic.AtomicLong();
+        try {
+            var conversion = pool.submit(() -> {
+                engine.prepareMergePart(plan, plan.parts().get(0), silent, ms -> progress.accumulateAndGet(ms, Math::max));
+                return null;
+            });
+            var copy = pool.submit(() -> {
+                engine.prepareMergePart(plan, plan.parts().get(1), voiced, null);
+                return null;
+            });
+            conversion.get();
+            copy.get();
+        } finally {
+            pool.shutdownNow();
+        }
+        if (progress.get() <= 0) throw new AssertionError("Aucune progression FFmpeg.");
+        engine.prepareMergePart(plan, plan.parts().get(2), padded, null);
+        engine.joinParts(folder, List.of(silent, voiced, padded), "mp4", new File(folder, "normalized-merge.mp4"));
+
     }
 }
