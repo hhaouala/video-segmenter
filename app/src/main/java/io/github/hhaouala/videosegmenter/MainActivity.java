@@ -87,13 +87,15 @@ public final class MainActivity extends Activity {
     private LinearLayout content;
     LinearLayout rows;
     private LinearLayout inspector;
+    private LinearLayout cursorControls;
     private FrameLayout monitor;
     private PreviewView preview;
     private TimelineView timeline;
     private SeekBar seekBar;
     private EditText[] fields;
-    private TextView sourceName, sourceDetails, positionText, totalText, emptyPreview, inspectorTitle, emptySegments, status;
-    private Button open, play, readClip, add, split, export;
+    private TextView sourceName, sourceDetails, positionText, totalText, emptyPreview, cursorSegment, emptySegments, status;
+    private Button open, play, readClip, add, split, export, markStart, markEnd;
+    private final ArrayList<Button> jumpButtons = new ArrayList<>();
     private AlertDialog progress;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -120,6 +122,7 @@ public final class MainActivity extends Activity {
         long end;
         Clip(int id, long start, long end) { this.id = id; this.start = start; this.end = end; }
         int color() { return COLORS[(id - 1) % COLORS.length]; }
+        boolean draft() { return end == start; }
     }
 
     private record Project(VideoEngine.Source source, JSONArray clips, int selected, long position, boolean autoPrepared, boolean autoExact) {}
@@ -222,22 +225,44 @@ public final class MainActivity extends Activity {
         LinearLayout transport = row();
         positionText = label("", 12, AMBER, true);
         transport.addView(positionText, weight());
-        Button back = button("−1 s", false, () -> { pause(); seek(position - 1000); });
+        Button back = button("−1 s", false, () -> jump(-1000));
         back.setContentDescription("Reculer d’une seconde");
         play = button("▶", false, this::togglePlayback);
-        Button ahead = button("+1 s", false, () -> { pause(); seek(position + 1000); });
+        Button ahead = button("+1 s", false, () -> jump(1000));
         ahead.setContentDescription("Avancer d’une seconde");
         transport.addView(back);
         transport.addView(play);
         transport.addView(ahead);
         player.addView(transport);
+        jumpButtons.add(back);
+        jumpButtons.add(ahead);
+
+        LinearLayout jumps = row();
+        addJump(jumps, "−1 min", "Reculer d’une minute", -60_000);
+        addJump(jumps, "−10 s", "Reculer de 10 secondes", -10_000);
+        addJump(jumps, "−5 s", "Reculer de 5 secondes", -5_000);
+        addJump(jumps, "+5 s", "Avancer de 5 secondes", 5_000);
+        addJump(jumps, "+10 s", "Avancer de 10 secondes", 10_000);
+        addJump(jumps, "+1 min", "Avancer d’une minute", 60_000);
+        player.addView(jumps, full());
+
+        cursorControls = column();
+        cursorSegment = label("", 14, TEXT, false);
+        cursorControls.addView(cursorSegment, full());
+        LinearLayout marks = row();
+        markStart = button("Définir le début", false, () -> markAtCursor(true));
+        markEnd = button("Définir la fin", false, () -> markAtCursor(false));
+        marks.addView(markStart, weight());
+        marks.addView(markEnd, weight());
+        cursorControls.addView(marks, full());
+        player.addView(cursorControls, full());
         addPanel(player);
 
         LinearLayout track = panel();
         LinearLayout trackHeader = row();
         trackHeader.addView(label("Timeline", 16, TEXT, false), weight());
         add = button("+ Ajouter", false, this::addAtCursor);
-        add.setContentDescription("Ajouter un segment");
+        add.setContentDescription("Ajouter un segment au curseur");
         split = button("Découper en 29 s", false, this::confirmAutoSplit);
         LinearLayout.LayoutParams splitLayout = new LinearLayout.LayoutParams(-2, -2);
         splitLayout.setMarginEnd(dp(6));
@@ -258,8 +283,7 @@ public final class MainActivity extends Activity {
 
         inspector = panel();
         LinearLayout detailHeader = row();
-        inspectorTitle = label("Segment", 16, TEXT, false);
-        detailHeader.addView(inspectorTitle, weight());
+        detailHeader.addView(label("Bornes du segment", 16, TEXT, false), weight());
         readClip = button("▶ Lire le segment", false, this::readSelection);
         detailHeader.addView(readClip);
         inspector.addView(detailHeader);
@@ -318,7 +342,7 @@ public final class MainActivity extends Activity {
         field.setTextColor(TEXT);
         field.setHintTextColor(MUTED);
         field.setContentDescription(names[bound] + " (HH:MM:SS.mmm)");
-        field.setHint("00:00:00.000");
+        field.setHint(bound == 0 ? "00:00:00.000" : "À définir");
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         field.setImeOptions(EditorInfo.IME_ACTION_DONE);
         field.setBackground(background(BACKGROUND, LINE, 7));
@@ -334,7 +358,9 @@ public final class MainActivity extends Activity {
                 Long parsed = parseTime(s.toString());
                 if (parsed == null) return;
                 long requested = bound == 2 ? selected.start + parsed : parsed;
-                boolean valid = bound == 0 ? requested < selected.end : requested > selected.start && requested <= duration();
+                boolean valid = bound == 0
+                        ? requested < (selected.draft() ? duration() : selected.end)
+                        : requested > selected.start && requested <= duration();
                 if (valid) changeBound(bound == 0 ? 0 : 1, requested, field, true);
             }
         });
@@ -489,6 +515,14 @@ public final class MainActivity extends Activity {
 
     private void chooseMode() {
         if (busy || source == null || clips.isEmpty()) return;
+        for (Clip clip : clips) {
+            if (clip.draft()) {
+                selectClip(clip.id);
+                Toast.makeText(this, "Définissez la fin du segment " + (clips.indexOf(clip) + 1) + " avant d’exporter.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+        }
         pause();
         String[] modes = source.canBeExact()
                 ? new String[]{"Sans réencodage", "Précis à l’image"}
@@ -765,7 +799,7 @@ public final class MainActivity extends Activity {
                 JSONObject item = project.clips.optJSONObject(i);
                 if (item == null) continue;
                 Clip clip = new Clip(item.optInt("id"), item.optLong("start"), item.optLong("end"));
-                if (clip.id < 1 || clip.start < 0 || clip.end <= clip.start || clip.end > source.duration()) continue;
+                if (clip.id < 1 || clip.start < 0 || clip.end < clip.start || clip.end > source.duration()) continue;
                 clips.add(clip);
                 sequence = Math.max(sequence, clip.id);
                 if (clip.id == project.selected) selected = clip;
@@ -812,6 +846,43 @@ public final class MainActivity extends Activity {
         paintPosition();
     }
 
+    private void addJump(LinearLayout row, String text, String description, long milliseconds) {
+        Button jump = button(text, false, () -> jump(milliseconds));
+        jump.setContentDescription(description);
+        jump.setTextSize(11);
+        jump.setPadding(dp(2), 0, dp(2), 0);
+        jumpButtons.add(jump);
+        row.addView(jump, weight());
+    }
+
+    private long cursorPosition() {
+        return preview.isPlaying() && !preview.isSeeking() ? Math.min(duration(), preview.currentTime()) : position;
+    }
+
+    private void jump(long milliseconds) {
+        if (busy || source == null) return;
+        long cursor = cursorPosition();
+        pause();
+        seek(cursor + milliseconds);
+    }
+
+    private void markAtCursor(boolean start) {
+        if (busy || selected == null) return;
+        long cursor = cursorPosition();
+        if (start && cursor >= (selected.draft() ? duration() : selected.end)) {
+            String message = selected.draft()
+                    ? "Placez le curseur avant la fin de la vidéo."
+                    : "Le début doit précéder la fin du segment.";
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!start && cursor <= selected.start) {
+            Toast.makeText(this, "La fin doit suivre le début du segment.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        changeBound(start ? 0 : 1, cursor, null, true);
+    }
+
     private void togglePlayback() {
         if (busy || !preview.ready()) return;
         if (preview.isPlaying()) { pause(); return; }
@@ -823,7 +894,7 @@ public final class MainActivity extends Activity {
     }
 
     private void readSelection() {
-        if (selected == null || busy || !preview.ready()) return;
+        if (selected == null || selected.draft() || busy || !preview.ready()) return;
         pause();
         stopAt = selected.end;
         seek(selected.start);
@@ -862,12 +933,16 @@ public final class MainActivity extends Activity {
 
     private void addAtCursor() {
         if (source == null || busy) return;
-        long start = position == duration() ? Math.max(0, position - 5000) : position;
-        addClip(start, Math.min(start + 5000, duration()));
+        long start = cursorPosition();
+        if (start >= duration()) {
+            Toast.makeText(this, "Placez le curseur avant la fin de la vidéo pour ajouter un segment.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        addClip(start, start);
     }
 
     private void addClip(long start, long end) {
-        if (end <= start) return;
+        if (end < start) return;
         if (clips.size() >= MAX_SEGMENTS) {
             Toast.makeText(this, "32 segments au maximum.", Toast.LENGTH_SHORT).show();
             return;
@@ -880,9 +955,10 @@ public final class MainActivity extends Activity {
     private void selectClip(int id) {
         for (Clip clip : clips) {
             if (clip.id == id) {
+                long cursor = cursorPosition();
                 pause();
                 selected = clip;
-                seek(clip.start);
+                seek(cursor);
                 update();
                 save();
                 return;
@@ -917,10 +993,12 @@ public final class MainActivity extends Activity {
     }
 
     private void changeBound(int bound, long value, EditText keep, boolean commit) {
-        if (selected == null) return;
+        if (selected == null || (selected.draft() && bound == 1 && value <= selected.start)) return;
         pause();
         if (bound == 0) {
-            selected.start = Math.min(selected.end - 1, Math.max(0, value));
+            boolean draft = selected.draft();
+            selected.start = Math.min((draft ? duration() : selected.end) - 1, Math.max(0, value));
+            if (draft) selected.end = selected.start;
             seek(selected.start);
         } else {
             selected.end = Math.min(duration(), Math.max(selected.start + 1, value));
@@ -929,6 +1007,8 @@ public final class MainActivity extends Activity {
         bindFields(keep);
         drawTimeline();
         renderTotal();
+        updateCursorControls();
+        updateControls();
         if (commit) {
             rebuildRows();
             save();
@@ -939,7 +1019,9 @@ public final class MainActivity extends Activity {
         if (selected == null) return;
         binding = true;
         long[] values = {selected.start, selected.end, selected.end - selected.start};
-        for (int i = 0; i < fields.length; i++) if (fields[i] != keep) fields[i].setText(format(values[i]));
+        for (int i = 0; i < fields.length; i++) {
+            if (fields[i] != keep) fields[i].setText(selected.draft() && i > 0 ? "" : format(values[i]));
+        }
         binding = false;
     }
 
@@ -954,9 +1036,10 @@ public final class MainActivity extends Activity {
             item.setBackground(background(clip == selected ? 0xff243040 : PANEL, clip == selected ? clip.color() : LINE, 6));
             LinearLayout description = column();
             description.setPadding(dp(2), dp(6), dp(1), dp(6));
-            TextView order = label("Segment " + (i + 1) + "  ·  " + format(clip.end - clip.start), 12, clip.color(), false);
+            String length = clip.draft() ? "Fin à définir" : format(clip.end - clip.start);
+            TextView order = label("Segment " + (i + 1) + "  ·  " + length, 12, clip.color(), false);
             description.addView(order);
-            description.addView(label(format(clip.start) + " → " + format(clip.end), 11, TEXT, true));
+            description.addView(label(format(clip.start) + " → " + (clip.draft() ? "…" : format(clip.end)), 11, TEXT, true));
             description.setFocusable(true);
             description.setContentDescription("Sélectionner le segment " + (i + 1));
             description.setOnClickListener(v -> { if (!busy) selectClip(clip.id); });
@@ -1007,11 +1090,24 @@ public final class MainActivity extends Activity {
         split.setEnabled(!busy && source != null);
         export.setEnabled(!busy && !clips.isEmpty());
         seekBar.setEnabled(!busy && source != null);
+        for (Button button : jumpButtons) button.setEnabled(!busy && source != null);
+        markStart.setEnabled(!busy && selected != null);
+        markEnd.setEnabled(!busy && selected != null);
         play.setEnabled(!busy && preview.ready());
         play.setText(preview.isPlaying() ? "Ⅱ" : "▶");
         play.setContentDescription(preview.isPlaying() ? "Mettre en pause" : "Lire la vidéo");
-        readClip.setEnabled(!busy && selected != null && preview.ready());
+        readClip.setEnabled(!busy && selected != null && !selected.draft() && preview.ready());
         if (fields != null) for (EditText field : fields) field.setEnabled(!busy);
+    }
+
+    private void updateCursorControls() {
+        cursorControls.setVisibility(selected == null ? View.GONE : View.VISIBLE);
+        if (selected == null) return;
+        String segmentName = "Segment " + (clips.indexOf(selected) + 1);
+        cursorSegment.setText(segmentName + (selected.draft() ? " · Fin à définir" : ""));
+        cursorSegment.setTextColor(selected.color());
+        markStart.setContentDescription("Définir le début de " + segmentName + " au curseur");
+        markEnd.setContentDescription("Définir la fin de " + segmentName + " au curseur");
     }
 
     private void update() {
@@ -1023,11 +1119,8 @@ public final class MainActivity extends Activity {
             sourceDetails.setText(source.video().codec().toUpperCase(Locale.ROOT) + " · " + source.extension());
         }
         inspector.setVisibility(selected == null ? View.GONE : View.VISIBLE);
-        if (selected != null) {
-            inspectorTitle.setText("Segment " + (clips.indexOf(selected) + 1));
-            inspectorTitle.setTextColor(selected.color());
-            bindFields(null);
-        }
+        updateCursorControls();
+        if (selected != null) bindFields(null);
         drawTimeline();
         paintPosition();
         rebuildRows();

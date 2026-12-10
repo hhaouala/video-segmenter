@@ -4,7 +4,7 @@
 
 ## Installer et monter
 
-[Télécharger l’APK signé 1.4.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.4.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
+[Télécharger l’APK signé 1.4.1 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.4.1.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
 
 1. Touchez **Ouvrir** pour choisir un MP4, AVI, WebM, M4V, MOV ou MKV.
 2. Tracez un segment en glissant sur la timeline ou touchez **Ajouter** pour le créer depuis le curseur. Sélectionnez un segment sur la timeline ou dans la liste.
@@ -13,6 +13,12 @@
 5. Touchez **Exporter**, choisissez le mode et vérifiez les bornes. Le fichier est enregistré dans `Téléchargements/Video Segmenter`.
 
 L’application garde la source ouverte et les segments du dernier projet. Elle crée une copie locale de travail. L’ouverture d’une nouvelle vidéo remplace ce projet et supprime la copie de l’ancienne source. Les montages déjà exportés restent dans Téléchargements.
+
+## Définir les bornes au curseur
+
+Sous l’aperçu de **Découper**, les boutons permettent d’avancer ou de reculer de 5 s, 10 s ou 1 min. Réglez le curseur, puis touchez **Ajouter** dans la timeline pour créer un segment qui commence à cet instant. Sa fin reste à définir.
+
+Retrouvez le nom du segment sélectionné sous l’aperçu. **Définir le début** et **Définir la fin** remplacent la borne correspondante par la position du curseur. Sélectionner un autre segment garde la position de lecture. **Lire le segment** permet de revoir l’extrait depuis son début. Avant d’exporter, définissez la fin de chaque segment ajouté. [Maquette des sauts et des bornes au curseur](https://stitch.withgoogle.com/projects/5156223322678240138?screen=0736c893cb8a474a9ad64f94c73a6800)
 
 ## Découpage automatique
 
