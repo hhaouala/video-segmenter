@@ -84,6 +84,7 @@ public final class MainActivity extends Activity {
     private LinearLayout cutPage;
     private MergePanel mergePanel;
     private CompressionPanel compressionPanel;
+    private final Button[] tabButtons = new Button[3];
     private LinearLayout content;
     LinearLayout rows;
     private LinearLayout inspector;
@@ -134,6 +135,7 @@ public final class MainActivity extends Activity {
         engine = new VideoEngine(getApplicationInfo().nativeLibraryDir);
         buildScreen();
         update();
+        if (CompressionService.OPEN_COMPRESSION.equals(getIntent().getAction())) showTab(2, tabButtons);
         restore();
     }
 
@@ -156,7 +158,6 @@ public final class MainActivity extends Activity {
         open.setContentDescription("Ouvrir une vidéo");
         header.addView(open);
         LinearLayout tabs = row();
-        Button[] tabButtons = new Button[3];
         tabButtons[0] = button("Découper", true, () -> showTab(0, tabButtons));
         tabButtons[1] = button("Fusionner", false, () -> showTab(1, tabButtons));
         tabButtons[2] = button("Compresser", false, () -> showTab(2, tabButtons));
@@ -379,6 +380,11 @@ public final class MainActivity extends Activity {
         return line;
     }
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (CompressionService.OPEN_COMPRESSION.equals(intent.getAction())) showTab(2, tabButtons);
+    }
+
     private void showTab(int page, Button[] tabs) {
         if (busy) return;
         pause();
@@ -437,6 +443,10 @@ public final class MainActivity extends Activity {
     }
 
     VideoEngine.Source importSource(Uri uri, File storage) throws Exception {
+        return importSource(uri, storage, engine);
+    }
+
+    VideoEngine.Source importSource(Uri uri, File storage, VideoEngine importer) throws Exception {
         String name = null;
         try (Cursor metadata = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (metadata != null && metadata.moveToFirst()) name = metadata.getString(0);
@@ -450,9 +460,11 @@ public final class MainActivity extends Activity {
         try {
             try (InputStream input = getContentResolver().openInputStream(uri)) {
                 if (input == null) throw new IOException("Impossible de lire la vidéo.");
-                copyBytes(input, file);
+                try (OutputStream output = Files.newOutputStream(file.toPath())) {
+                    transfer(input, output, importer);
+                }
             }
-            return engine.probe(file, name);
+            return importer.probe(file, name);
         } catch (Exception error) {
             deleteTree(folder);
             throw error;
@@ -588,9 +600,12 @@ public final class MainActivity extends Activity {
             String extension = original.extension();
             String basename = original.name().substring(0, original.name().length() - extension.length());
             int width = Math.max(3, Integer.toString(ranges.size()).length());
+            String batch = SegmentExports.newBatch();
+            long lastPublication = 0;
             try {
                 VideoEngine.CopyParts parts = exact ? null : engine.splitForCopy(original, videoIndex, ranges, folder);
-                for (int i = 0; i < ranges.size(); i++) {
+                // Android's media pickers can use newest first, independently of the filename.
+                for (int i = ranges.size() - 1; i >= 0; i--) {
                     engine.checkCancelled();
                     File output = new File(folder, "output" + extension);
                     List<VideoEngine.Range> one = List.of(ranges.get(i));
@@ -599,7 +614,11 @@ public final class MainActivity extends Activity {
                     engine.verifyPartLength(output, i + 1);
                     engine.verifyExport(original, output);
                     String name = String.format(Locale.ROOT, "%0" + width + "d-", i + 1) + basename + extension;
-                    saved.add(saveDownload(output, name));
+                    long remaining = 1000 - (android.os.SystemClock.elapsedRealtime() - lastPublication);
+                    if (lastPublication != 0 && remaining > 0) Thread.sleep(remaining);
+                    engine.checkCancelled();
+                    saved.add(saveDownload(output, name, SegmentExports.ROOT + batch));
+                    lastPublication = android.os.SystemClock.elapsedRealtime();
                     Files.delete(output.toPath());
                 }
                 return saved.size();
@@ -610,7 +629,8 @@ public final class MainActivity extends Activity {
                 deleteTree(folder);
             }
         }, count -> {
-            String message = count + (count == 1 ? " fichier dans Téléchargements / Video Segmenter." : " fichiers dans Téléchargements / Video Segmenter.");
+            String message = count + (count == 1 ? " fichier enregistré" : " fichiers enregistrés")
+                    + " dans le dossier du lot, sous Téléchargements / Video Segmenter.";
             status.setText(message);
             new AlertDialog.Builder(this).setTitle("Export terminé").setMessage(message)
                     .setPositiveButton("Fermer", null).show();
@@ -649,10 +669,14 @@ public final class MainActivity extends Activity {
     }
 
     Uri saveDownload(File output, String name) throws Exception {
+        return saveDownload(output, name, "Download/Video Segmenter");
+    }
+
+    private Uri saveDownload(File output, String name, String path) throws Exception {
         ContentValues metadata = new ContentValues();
         metadata.put(MediaStore.Downloads.DISPLAY_NAME, name);
         metadata.put(MediaStore.Downloads.MIME_TYPE, mime(name));
-        metadata.put(MediaStore.Downloads.RELATIVE_PATH, "Download/Video Segmenter");
+        metadata.put(MediaStore.Downloads.RELATIVE_PATH, path);
         metadata.put(MediaStore.Downloads.IS_PENDING, 1);
         Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, metadata);
         if (uri == null) throw new IOException("Impossible d’enregistrer le montage dans Téléchargements.");
@@ -660,7 +684,7 @@ public final class MainActivity extends Activity {
             try (InputStream input = Files.newInputStream(output.toPath());
                  OutputStream destination = getContentResolver().openOutputStream(uri)) {
                 if (destination == null) throw new IOException("Le fichier de destination est indisponible.");
-                transfer(input, destination);
+                transfer(input, destination, engine);
             }
             engine.checkCancelled();
             metadata.clear();
@@ -766,17 +790,11 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    private void copyBytes(InputStream source, File target) throws Exception {
-        try (OutputStream output = Files.newOutputStream(target.toPath())) {
-            transfer(source, output);
-        }
-    }
-
-    private void transfer(InputStream input, OutputStream output) throws Exception {
+    private static void transfer(InputStream input, OutputStream output, VideoEngine controller) throws Exception {
         byte[] buffer = new byte[128 * 1024];
         int length;
         while ((length = input.read(buffer)) != -1) {
-            engine.checkCancelled();
+            controller.checkCancelled();
             output.write(buffer, 0, length);
         }
     }

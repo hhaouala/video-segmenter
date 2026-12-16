@@ -12,10 +12,28 @@ public final class CompressionTest {
         for (String extension : List.of(".avi", ".mp4", ".webm")) {
             File file = new File(folder, "large" + extension);
             VideoEngine.Source source = engine.probe(file, file.getName());
-            VideoEngine.Compression result = engine.compressLosslessly(source,
-                    Files.createTempDirectory(folder.toPath(), "compression").toFile(), percent -> {});
-            if (!result.savedSpace()) throw new AssertionError(extension + " : aucun gain vérifié.");
-            System.out.printf("%s : %d → %d octets%n", extension, result.originalBytes(), result.resultBytes());
+            File workspace = Files.createTempDirectory(folder.toPath(), "compression").toFile();
+            var estimates = engine.estimateCompression(source, workspace);
+            if (estimates.size() != VideoEngine.CompressionProfile.values().length) throw new AssertionError(estimates);
+            for (int i = 0; i < estimates.size(); i++) {
+                var estimate = estimates.get(i);
+                if (estimate.profile().ordinal() != i || estimate.bytes() <= 0
+                        || estimate.bytes() > file.length() || estimate.milliseconds() <= 0) {
+                    throw new AssertionError(estimate);
+                }
+                VideoEngine.Compression result = engine.compressLosslessly(source, workspace, estimate.profile(), percent -> {});
+                if (!result.savedSpace()) throw new AssertionError(extension + " " + estimate.profile() + " : aucun gain vérifié.");
+                System.out.printf("%s %s : %d → %d octets, estimation %d octets et %d ms%n",
+                        extension, estimate.profile(), result.originalBytes(), result.resultBytes(),
+                        estimate.bytes(), estimate.milliseconds());
+            }
+        }
+        String batch = SegmentExports.newBatch();
+        if (!batch.equals(SegmentExports.batchInPath("primary:" + SegmentExports.ROOT + batch + "/001-video.mp4"))
+                || !batch.equals(SegmentExports.batchInPath(SegmentExports.ROOT + batch + "/"))
+                || !SegmentExports.batchInPath("Download/Autre/" + batch + "/").isEmpty()
+                || SegmentExports.number("001-video.mp4") >= SegmentExports.number("010-video.mp4")) {
+            throw new AssertionError("Identification du lot et ordre des segments invalides.");
         }
         File avi = new File(folder, "large.avi");
         var source = engine.probe(avi, avi.getName());

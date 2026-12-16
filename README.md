@@ -4,7 +4,7 @@
 
 ## Installer et monter
 
-[Télécharger l’APK signé 1.4.1 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.4.1.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
+[Télécharger l’APK signé 1.5.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.5.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
 
 1. Touchez **Ouvrir** pour choisir un MP4, AVI, WebM, M4V, MOV ou MKV.
 2. Tracez un segment en glissant sur la timeline ou touchez **Ajouter** pour le créer depuis le curseur. Sélectionnez un segment sur la timeline ou dans la liste.
@@ -22,14 +22,14 @@ Retrouvez le nom du segment sélectionné sous l’aperçu. **Définir le début
 
 ## Découpage automatique
 
-Touchez **Découper en 29 s** pour couvrir toute la vidéo. Si des segments existent, confirmez leur remplacement. Les nouveaux segments restent modifiables. Au moment d’exporter, **Un fichier par segment (29 s max.)** est sélectionné par défaut après une découpe automatique. Chaque fichier commence par un numéro suivi d’un tiret, comme `001-video.mp4`, dans le dossier `Téléchargements/Video Segmenter`. Vous pouvez aussi choisir de réunir les segments dans un seul montage.
+Touchez **Découper en 29 s** pour couvrir toute la vidéo. Si des segments existent, confirmez leur remplacement. Les nouveaux segments restent modifiables. Au moment d’exporter, **Un fichier par segment (29 s max.)** est sélectionné par défaut après une découpe automatique. Chaque fichier commence par un numéro suivi d’un tiret, comme `001-video.mp4`, dans un dossier de lot sous `Téléchargements/Video Segmenter`. Les fichiers sont publiés du dernier au premier pour que le sélecteur qui trie par date décroissante les affiche de `001` au dernier. Les dates d’ajout de deux fichiers successifs sont espacées d’au moins une seconde. Vous pouvez aussi choisir de réunir les segments dans un seul montage.
 
 La découpe automatique privilégie les images clés et réserve une marge pour le conteneur. Si les images clés sont trop espacées, elle passe en mode précis pour les codecs pris en charge. La durée réelle est vérifiée sur chaque fichier avant son enregistrement. Si les bornes ou les codecs empêchent de respecter la limite, l’application indique le problème.
 
 ## Fusionner des fichiers du stockage
 
 1. Dans **Fusionner**, touchez **Choisir des vidéos** et sélectionnez au moins deux fichiers. La liste montre l’ordre de fusion, du plus ancien au plus récent.
-2. L’application utilise la date de création du fichier si le stockage l’expose. Elle affiche la date d’ajout ou de modification si elle doit s’y référer. Les fichiers sans date sont placés en dernier, par nom. En cas d’égalité, le nom départage les fichiers.
+2. L’application utilise la date de création du fichier si le stockage l’expose. Elle affiche la date d’ajout ou de modification si elle doit s’y référer. Les fichiers sans date sont placés en dernier, par nom. En cas d’égalité, le nom départage les fichiers. Les segments d’un lot exporté par Video Segmenter suivent leurs numéros dans la fusion.
 3. Touchez **Fusionner**. Le résultat est enregistré dans `Téléchargements/Video Segmenter` et s’ouvre dans l’aperçu avec des commandes de lecture, de déplacement et de plein écran.
 4. Après lecture, **Confirmer le résultat** rend **Supprimer les sources** disponible. La suppression demande une confirmation distincte. L’application vérifie que la fusion enregistrée est intacte et conserve les fichiers dont le contenu a changé ou dont le fournisseur refuse la suppression.
 
@@ -39,7 +39,11 @@ Jusqu’à deux segments sont préparés en parallèle. Le suivi indique les fic
 
 ## Compresser et comparer
 
-Touchez **Compresser**, choisissez une vidéo, puis lancez **Compresser sans perte**. L’application montre les tailles et le gain. Les boutons **Original** et **Résultat** permettent de comparer à la même position. Touchez **Confirmer et enregistrer** pour exporter la version plus petite.
+1. Dans **Compresser**, choisissez une vidéo. La mesure sur de courts extraits affiche une taille et un temps actif estimés pour **Faible**, **Normal**, **High** et **Exp**. Le temps réel varie avec la vidéo et la charge du téléphone. Un profil plus lent peut aboutir à la même taille ou à un fichier plus gros qu’un autre profil.
+2. Choisissez un profil, puis touchez **Lancer la compression**. Deux compressions peuvent avancer en parallèle pendant que vous utilisez le téléphone. La file affiche la progression et les tâches suivantes. **Mettre en pause** libère une des deux places. **Reprendre** relance le processus en cours si Android l’a gardé en mémoire. Après l’arrêt du processus par Android, **Reprendre** redémarre la tâche depuis le début. Une notification indique l’avancement des tâches actives.
+3. Lorsque la tâche est terminée, touchez **Comparer**. **Original** et **Résultat** permettent de comparer à la même position. Touchez **Confirmer et enregistrer** pour exporter la version plus petite.
+
+[Maquette Stitch des profils et des tâches de compression](https://stitch.withgoogle.com/projects/5156223322678240138?screen=ae4198790765432596af845681fc4e36) · [Maquette de la comparaison](https://stitch.withgoogle.com/projects/5156223322678240138?screen=16b6f2b0300e44f3ac10d179aa9c0c37)
 
 La fusion lance ce même contrôle automatiquement avant l’enregistrement. L’application essaie de réécrire le conteneur puis, si possible, de réencoder l’image en mode sans perte. Elle garde un fichier uniquement s’il est plus petit, avec les mêmes images et échantillons audio décodés et les mêmes horodatages. Si aucun candidat ne satisfait ces conditions, elle conserve le fichier de départ de la compression. La taille d’une fusion peut ainsi rester supérieure à celle de la vidéo qui a servi aux découpes.
 
@@ -64,6 +68,6 @@ gradle :app:assembleRelease
 
 Le moteur vidéo est fourni sous forme de deux exécutables Android ARM64. Les sources exactes, signatures, sommes et options de compilation sont fournies avec la livraison. FFmpeg et x264 sont distribués sous GPL v2 ou ultérieure. libvpx est distribué sous licence BSD. [Sources du moteur associé à l’APK](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.4.0-engine-source.tar.xz) · [Licence FFmpeg](https://ffmpeg.org/legal.html)
 
-Pour vérifier le moteur avec les exécutables FFmpeg et FFprobe du poste, lancez `./scripts/test-video-engine.sh`. Le test compare les images et les codecs des montages MP4 et WebM. Il vérifie aussi la couverture de la source et la durée de chaque fichier issu de la découpe automatique, puis compare les images de la fusion dans l’ordre passé au moteur. La recette couvre aussi la conversion de fichiers aux formats, dimensions et pistes audio différents. Avec un JAR org.json dans `SEGMENTER_JSON_JAR`, elle vérifie la compression sans perte en MP4, AVI et WebM ainsi que les erreurs de codec et de fichier corrompu.
+Pour vérifier le moteur avec les exécutables FFmpeg et FFprobe du poste, lancez `./scripts/test-video-engine.sh`. Le test compare les images et les codecs des montages MP4 et WebM. Il vérifie aussi la couverture de la source et la durée de chaque fichier issu de la découpe automatique, puis compare les images de la fusion dans l’ordre passé au moteur. La recette couvre aussi la conversion de fichiers aux formats, dimensions et pistes audio différents. Avec un JAR org.json dans `SEGMENTER_JSON_JAR`, elle vérifie les quatre profils de compression sans perte et leurs estimations en MP4, AVI et WebM, ainsi que les erreurs de codec et de fichier corrompu.
 
 L’interface reprend le montage et la feuille d’export de la [maquette Android Google Stitch](https://stitch.withgoogle.com/projects/5156223322678240138) et son [écran de découpage automatique](https://stitch.withgoogle.com/projects/5156223322678240138?screen=f417fc76bbe24c8a95b99bea88b98f66). [Maquette du nouvel onglet Fusionner](https://stitch.withgoogle.com/projects/5156223322678240138?screen=c0e9e80d382f42f4bf966147bda2d3ff). [Maquette du dialogue de conversion](https://stitch.withgoogle.com/projects/5156223322678240138?screen=bf3f794a728c4b9ca5edb80bf42d151a). [Maquette de la compression et du plein écran](https://stitch.withgoogle.com/projects/5156223322678240138?screen=92cb87e4b7e54ed4b41490eae8a4d5de). L’ancienne version navigateur est préservée dans [backup_webapp](https://github.com/hhaouala/video-segmenter/tree/backup_webapp).

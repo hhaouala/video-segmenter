@@ -43,7 +43,7 @@ final class MergePanel extends ScrollView {
     static { System.loadLibrary("storagedate"); }
     private static native long storageCreationTime(int fd);
 
-    private record Item(Uri uri, String name, long time, String dateLabel) {}
+    private record Item(Uri uri, String name, long time, String dateLabel, String batch) {}
     private record Fingerprint(Item item, byte[] digest) {}
     private record Prepared(File folder, MergePlanner.Plan plan, List<Fingerprint> sources) {}
     private record Result(File output, Uri saved, byte[] digest, long duration,
@@ -145,7 +145,13 @@ final class MergePanel extends ScrollView {
         host.startJob("Lecture des dates du stockage…", () -> {
             ArrayList<Item> selected = new ArrayList<>();
             for (Uri uri : uris) selected.add(readItem(uri));
-            selected.sort(Comparator.comparingLong((Item item) -> item.time > 0 ? item.time : Long.MAX_VALUE)
+            java.util.Map<String, Long> batchTimes = new java.util.HashMap<>();
+            for (Item item : selected) {
+                if (!item.batch.isEmpty()) batchTimes.merge(item.batch, storageTime(item), Math::min);
+            }
+            selected.sort(Comparator.comparingLong((Item item) -> batchTimes.getOrDefault(item.batch, storageTime(item)))
+                    .thenComparing(Item::batch)
+                    .thenComparingLong(item -> item.batch.isEmpty() ? Long.MAX_VALUE : SegmentExports.number(item.name))
                     .thenComparing(Item::name, String.CASE_INSENSITIVE_ORDER).thenComparing(item -> item.uri.toString()));
             return selected;
         }, selected -> {
@@ -167,6 +173,8 @@ final class MergePanel extends ScrollView {
         });
     }
 
+    private static long storageTime(Item item) { return item.time > 0 ? item.time : Long.MAX_VALUE; }
+
     private Item readItem(Uri uri) throws Exception {
         String name;
         long modified;
@@ -180,23 +188,38 @@ final class MergePanel extends ScrollView {
             modified = metadata.isNull(1) ? 0 : metadata.getLong(1);
         }
         VideoEngine.extension(name);
-        try (ParcelFileDescriptor file = resolver.openFileDescriptor(uri, "r")) {
-            long birth = file == null ? 0 : storageCreationTime(file.getFd());
-            if (birth > 0) return new Item(uri, name, birth, "Création");
-        }
+        long dateAdded = 0;
+        String batch = DocumentsContract.isDocumentUri(host, uri)
+                ? SegmentExports.batchInPath(DocumentsContract.getDocumentId(uri)) : "";
         try {
-            Uri media = MediaStore.getMediaUri(host, uri);
+            Uri media = MediaStore.AUTHORITY.equals(uri.getAuthority()) ? uri : MediaStore.getMediaUri(host, uri);
             if (media != null) {
-                try (Cursor index = resolver.query(media, new String[]{MediaStore.MediaColumns.DATE_ADDED}, null, null, null)) {
-                    if (index != null && index.moveToFirst() && index.getLong(0) > 0) {
-                        return new Item(uri, name, index.getLong(0) * 1000, "Ajout au stockage");
+                try (Cursor index = resolver.query(media, new String[]{MediaStore.MediaColumns.DATE_ADDED,
+                        MediaStore.MediaColumns.RELATIVE_PATH}, null, null, null)) {
+                    if (index != null && index.moveToFirst()) {
+                        dateAdded = index.getLong(0) * 1000;
+                        if (batch.isEmpty()) batch = SegmentExports.batchInPath(index.getString(1));
                     }
                 }
             }
         } catch (IllegalArgumentException | SecurityException | UnsupportedOperationException ignored) {
             // Some document providers have no corresponding MediaStore row.
         }
-        return new Item(uri, name, modified, modified > 0 ? "Dernière modification" : "Date indisponible · tri par nom");
+        long time;
+        String dateLabel;
+        try (ParcelFileDescriptor file = resolver.openFileDescriptor(uri, "r")) {
+            time = file == null ? 0 : storageCreationTime(file.getFd());
+        }
+        if (time > 0) dateLabel = "Création";
+        else if (dateAdded > 0) {
+            time = dateAdded;
+            dateLabel = "Ajout au stockage";
+        } else {
+            time = modified;
+            dateLabel = modified > 0 ? "Dernière modification" : "Date indisponible · tri par nom";
+        }
+        if (!batch.isEmpty()) dateLabel = "Séquence du lot";
+        return new Item(uri, name, time, dateLabel, batch);
     }
 
     private void merge() {

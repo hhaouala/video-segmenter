@@ -58,18 +58,36 @@ final class VideoEngine {
     }
 
     private final String binaries;
-    private final java.util.Set<Process> active = new java.util.HashSet<>();
+    private final java.util.Map<Process, Long> active = new java.util.HashMap<>();
     private boolean cancelled;
+    private boolean paused;
+    private final java.util.function.BiConsumer<Long, Boolean> processPause;
 
     VideoEngine(String binaries) {
+        this(binaries, null);
+    }
+
+    VideoEngine(String binaries, java.util.function.BiConsumer<Long, Boolean> processPause) {
         this.binaries = binaries;
+        this.processPause = processPause;
+    }
+
+    synchronized void setPaused(boolean value) {
+        paused = value;
+        if (processPause != null) {
+            active.forEach((process, pid) -> {
+                if (process.isAlive()) processPause.accept(pid, value);
+            });
+        }
+        notifyAll();
     }
 
     synchronized void resetCancellation() { cancelled = false; }
 
     synchronized void cancel() {
         cancelled = true;
-        for (Process process : active) process.destroyForcibly();
+        for (Process process : active.keySet()) process.destroyForcibly();
+        notifyAll();
     }
 
     synchronized void checkCancelled() throws IOException {
@@ -80,17 +98,38 @@ final class VideoEngine {
 
     private void run(String program, List<String> options, LineConsumer consume) throws Exception {
         ArrayList<String> command = new ArrayList<>();
+        // Android does not expose Process.pid(). The shell reports its PID before
+        // replacing itself with FFmpeg; the executable and its arguments stay positional.
+        if (processPause != null) command.addAll(List.of("sh", "-c",
+                "printf 'segmenter-pid:%s\\n' \"$$\"; exec \"$@\"", "segmenter"));
         command.add(new File(binaries, "libsegmenter" + program + ".so").getAbsolutePath());
         command.addAll(options);
         Process process;
+        BufferedReader output;
         synchronized (this) {
+            while (paused && !cancelled) wait();
             checkCancelled();
             process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            active.add(process);
+            output = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+            try {
+                long pid = 0;
+                if (processPause != null) {
+                    String header = output.readLine();
+                    if (header == null || !header.startsWith("segmenter-pid:")) {
+                        throw new IOException("Impossible d’identifier le processus vidéo.");
+                    }
+                    pid = Long.parseLong(header.substring("segmenter-pid:".length()));
+                }
+                active.put(process, pid);
+            } catch (IOException | RuntimeException error) {
+                process.destroyForcibly();
+                output.close();
+                throw error;
+            }
         }
         try {
             StringBuilder tail = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+            try (BufferedReader reader = output) {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     if (consume != null) consume.accept(line);
@@ -567,11 +606,104 @@ final class VideoEngine {
         });
     }
 
+    enum CompressionProfile {
+        LOW("Faible", "veryfast", "8", "0", "0", "1"),
+        NORMAL("Normal", "medium", "4", "1", "1", "1"),
+        HIGH("High", "slow", "2", "2", "1", "4"),
+        EXP("Exp", "veryslow", "0", "2", "1", "8");
+
+        final String label, x264, vp9, ffv1Coder, ffv1Context, ffv1Gop;
+
+        CompressionProfile(String label, String x264, String vp9, String ffv1Coder, String ffv1Context, String ffv1Gop) {
+            this.label = label;
+            this.x264 = x264;
+            this.vp9 = vp9;
+            this.ffv1Coder = ffv1Coder;
+            this.ffv1Context = ffv1Context;
+            this.ffv1Gop = ffv1Gop;
+        }
+    }
+
+    record CompressionEstimate(CompressionProfile profile, long bytes, long milliseconds) {}
+
+    List<CompressionEstimate> estimateCompression(Source input, File folder) throws Exception {
+        long originalSize = Files.size(input.file.toPath());
+        int windows = input.duration < 6_000 ? 1 : 3;
+        long duration = windows == 1 ? Math.min(input.duration, 2_500) : 850;
+        long sampledDuration = duration * windows;
+        boolean canEncode = singleVideoTrack(input);
+        ArrayList<CompressionEstimate> estimates = new ArrayList<>();
+        long remuxBytes = 0;
+        long remuxNanos = 0;
+        long verifyNanos = 0;
+        for (int i = 0; i < windows; i++) {
+            File sample = new File(folder, "estimate-copy" + input.extension);
+            long start = sampleStart(input, duration, windows, i);
+            try {
+                long before = System.nanoTime();
+                compressionCandidate(input, sample, null, 0, start, duration, null);
+                remuxNanos += System.nanoTime() - before;
+                remuxBytes += Files.size(sample.toPath());
+                before = System.nanoTime();
+                decodedFingerprint(probe(sample, sample.getName()), null);
+                verifyNanos += System.nanoTime() - before;
+            } catch (IOException | org.json.JSONException error) {
+                checkCancelled();
+                // A short remux can start between keyframes or have no audio samples.
+                remuxBytes = originalSize;
+            } finally {
+                Files.deleteIfExists(sample.toPath());
+            }
+        }
+        for (CompressionProfile profile : CompressionProfile.values()) {
+            long bytes = remuxBytes;
+            long encodeNanos = 0;
+            boolean usable = canEncode;
+            if (canEncode) {
+                long encodedBytes = 0;
+                for (int i = 0; i < windows; i++) {
+                    File sample = new File(folder, "estimate-encode" + input.extension);
+                    long before = System.nanoTime();
+                    try {
+                        compressionCandidate(input, sample, profile, 0,
+                                sampleStart(input, duration, windows, i), duration, null);
+                        encodedBytes += Files.size(sample.toPath());
+                    } catch (IOException | org.json.JSONException error) {
+                        checkCancelled();
+                        usable = false;
+                    } finally {
+                        encodeNanos += System.nanoTime() - before;
+                        Files.deleteIfExists(sample.toPath());
+                    }
+                    if (!usable) break;
+                }
+                if (usable) bytes = Math.min(bytes, encodedBytes);
+            }
+            double scale = input.duration / (double) Math.max(1, sampledDuration);
+            long size = Math.min(originalSize, Math.max(1, Math.round(bytes * scale)));
+            // Full work includes source verification, the two candidate attempts and result verification.
+            long time = Math.max(1_000, Math.round((remuxNanos + encodeNanos
+                    + verifyNanos * (usable ? 3 : 2)) * scale / 1_000_000));
+            estimates.add(new CompressionEstimate(profile, size, time));
+        }
+        return estimates;
+    }
+
+    private static long sampleStart(Source input, long duration, int windows, int index) {
+        if (windows == 1) return 0;
+        return Math.round((input.duration - duration) * (0.12 + 0.38 * index));
+    }
+
     record Compression(File file, long originalBytes, long resultBytes) {
         boolean savedSpace() { return resultBytes < originalBytes; }
     }
 
     Compression compressLosslessly(Source input, File folder, java.util.function.IntConsumer progress) throws Exception {
+        return compressLosslessly(input, folder, CompressionProfile.NORMAL, progress);
+    }
+
+    Compression compressLosslessly(Source input, File folder, CompressionProfile profile,
+                                   java.util.function.IntConsumer progress) throws Exception {
         long originalSize = Files.size(input.file.toPath());
         progress.accept(0);
         List<String> reference;
@@ -588,7 +720,7 @@ final class VideoEngine {
         for (boolean losslessEncode : new boolean[]{false, true}) {
             File candidate = new File(folder, (losslessEncode ? "lossless" : "remux") + input.extension.toLowerCase(Locale.ROOT));
             try {
-                compressionCandidate(input, candidate, losslessEncode, bestSize,
+                compressionCandidate(input, candidate, losslessEncode ? profile : null, bestSize, 0, 0,
                         milliseconds -> progress.accept(processPercent(milliseconds, input.duration, losslessEncode ? 42 : 25,
                                 losslessEncode ? 40 : 10)));
                 long size = Files.size(candidate.toPath());
@@ -643,7 +775,7 @@ final class VideoEngine {
         for (int i = 0; i <= source.audio.size(); i++) streams.add(java.security.MessageDigest.getInstance("SHA-256"));
         long[] rows = new long[streams.size()];
         run("ffmpeg", command, line -> {
-            if (line.startsWith("out_time_us=") && !line.endsWith("N/A")) {
+            if (progress != null && line.startsWith("out_time_us=") && !line.endsWith("N/A")) {
                 progress.accept(Long.parseLong(line.substring("out_time_us=".length())) / 1000);
                 return;
             }
@@ -667,29 +799,38 @@ final class VideoEngine {
         return result;
     }
 
-    private void compressionCandidate(Source source, File candidate, boolean encode, long sizeLimit,
+    private boolean singleVideoTrack(Source source) throws Exception {
+        JSONArray streams = metadata(source.file).getJSONArray("streams");
+        int videoCount = 0;
+        for (int i = 0; i < streams.length(); i++) {
+            if ("video".equals(streams.getJSONObject(i).optString("codec_type"))) videoCount++;
+        }
+        return videoCount == 1;
+    }
+
+    private void compressionCandidate(Source source, File candidate, CompressionProfile profile,
+                                      long sizeLimit, long sampleStart, long sampleDuration,
                                       java.util.function.LongConsumer progress) throws Exception {
         ArrayList<String> command = ffmpeg();
-        command.addAll(List.of("-progress", "pipe:1", "-copyts", "-noautorotate", "-threads", "2"));
+        command.addAll(List.of("-progress", "pipe:1", "-noautorotate", "-threads", "2"));
+        if (sampleDuration == 0) command.add("-copyts");
+        else if (sampleStart > 0) command.addAll(List.of("-ss", seconds(sampleStart * 1000)));
         addInput(command, source.file);
-        command.addAll(List.of("-map", "0", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy"));
-        if (encode) {
-            // With extra picture streams, only a remux is attempted so covers stay intact.
-            JSONArray streams = metadata(source.file).getJSONArray("streams");
-            int videoCount = 0;
-            for (int i = 0; i < streams.length(); i++) {
-                if ("video".equals(streams.getJSONObject(i).optString("codec_type"))) videoCount++;
-            }
-            if (videoCount != 1) throw new IOException("Plusieurs flux d’image.");
+        if (sampleDuration > 0) command.addAll(List.of("-t", seconds(sampleDuration * 1000)));
+        command.addAll(List.of("-map", "0", "-map_metadata", "0", "-c", "copy"));
+        if (sampleDuration == 0) command.addAll(List.of("-map_chapters", "0"));
+        if (profile != null) {
+            if (sampleDuration == 0 && !singleVideoTrack(source)) throw new IOException("Plusieurs flux d’image.");
             command.addAll(List.of("-pix_fmt", "+" + source.video.pixelFormat, "-fps_mode:v", "passthrough", "-threads:v", "3"));
             switch (source.format()) {
                 case "webm" -> command.addAll(List.of("-c:v", "libvpx-vp9", "-lossless", "1",
-                        "-deadline", "good", "-cpu-used", "4"));
-                case "avi", "matroska" -> command.addAll(List.of("-c:v", "ffv1", "-level", "3", "-coder", "1", "-context", "1", "-g", "1"));
-                default -> command.addAll(List.of("-c:v", "libx264", "-qp", "0", "-preset", "medium",
+                        "-deadline", "good", "-cpu-used", profile.vp9));
+                case "avi", "matroska" -> command.addAll(List.of("-c:v", "ffv1", "-level", "3", "-coder",
+                        profile.ffv1Coder, "-context", profile.ffv1Context, "-g", profile.ffv1Gop));
+                default -> command.addAll(List.of("-c:v", "libx264", "-qp", "0", "-preset", profile.x264,
                         "-enc_time_base:v", "1:1000000"));
             }
-            command.addAll(List.of("-fs", Long.toString(sizeLimit)));
+            if (sizeLimit > 0) command.addAll(List.of("-fs", Long.toString(sizeLimit)));
         }
         command.addAll(List.of("-f", source.format(), candidate.getAbsolutePath()));
         runWithProgress(command, progress);
