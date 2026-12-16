@@ -1,0 +1,7 @@
+Model: gpt-6.2-sol
+Reasoning effort: high
+Evidence: rollout-2026-12-09T20-15-45-01a25c72-9d90-7702-9667-856ee72870c0.jsonl:2502 (turn_context), :3227 (response_item)
+Association: Même identifiant de tour, après l’entrée et avant la suivante dans le journal.
+Phase: commentary
+--- RAW RESPONSE BODY ---
+Le tri a été reproduit dans Brave. Le lot témoin s’affichait de `003` à `001`, et le lot publié avec le nouvel ordre s’affiche de `001` à `003`. Sur la 1.5.1 installée, l’estimation de la vidéo de test était de 114 Mo, comme le résultat vérifié.
