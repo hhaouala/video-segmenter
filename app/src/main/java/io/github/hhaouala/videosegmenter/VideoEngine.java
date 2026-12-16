@@ -94,6 +94,11 @@ final class VideoEngine {
         if (cancelled) throw new IOException("Traitement annulé.");
     }
 
+    synchronized void awaitRunning() throws IOException, InterruptedException {
+        while (paused && !cancelled) wait();
+        checkCancelled();
+    }
+
     private interface LineConsumer { void accept(String line); }
 
     private void run(String program, List<String> options, LineConsumer consume) throws Exception {
@@ -107,8 +112,7 @@ final class VideoEngine {
         Process process;
         BufferedReader output;
         synchronized (this) {
-            while (paused && !cancelled) wait();
-            checkCancelled();
+            awaitRunning();
             process = new ProcessBuilder(command).redirectErrorStream(true).start();
             output = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
             try {

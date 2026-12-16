@@ -2,19 +2,14 @@ package io.github.hhaouala.videosegmenter;
 
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.text.format.Formatter;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import java.io.File;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,14 +23,11 @@ final class CompressionPanel extends ScrollView {
     private final PreviewView preview;
     private final TextView name, comparison, time;
     private final Button choose;
-    private final LinearLayout tasks;
-    private final RadioGroup profiles;
+    private final CompressionControls.Tasks tasks;
+    private final CompressionControls.Profiles profiles;
     private final CompressionQueue queue;
     private final VideoEngine estimator;
     private final ExecutorService estimateWorker = Executors.newSingleThreadExecutor();
-    private final LinkedHashMap<String, TextView> progressLabels = new LinkedHashMap<>();
-    private List<CompressionQueue.View> renderedJobs = List.of();
-    private List<VideoEngine.CompressionEstimate> estimates = List.of();
     private VideoEngine.Source staging;
     private String selectedId;
     private boolean estimating;
@@ -63,13 +55,14 @@ final class CompressionPanel extends ScrollView {
         actions.addView(choose, host.full());
         name = host.label("MP4 · AVI · WebM", 13, MUTED, false);
         actions.addView(name, host.full());
-        profiles = new RadioGroup(host);
-        profiles.setOrientation(RadioGroup.VERTICAL);
+        profiles = new CompressionControls.Profiles(host);
         actions.addView(profiles, host.full());
         compress = host.button("Lancer la compression", true, this::compress);
         actions.addView(compress, host.full());
         content.addView(actions, host.full());
-        tasks = host.column();
+        tasks = new CompressionControls.Tasks(host, queue, false, this::inspect, id -> {
+            if (id.equals(selectedId)) closePreview();
+        });
         content.addView(tasks, host.full());
 
         LinearLayout review = host.panel();
@@ -139,21 +132,10 @@ final class CompressionPanel extends ScrollView {
                         return;
                     }
                     staging = candidate;
-                    estimates = measured;
                     estimating = false;
                     name.setText(staging.name() + " · " + size(staging.file().length())
                             + "\nTaille et temps actif estimés sur des extraits");
-                    for (int i = 0; i < estimates.size(); i++) {
-                        VideoEngine.CompressionEstimate estimate = estimates.get(i);
-                        RadioButton option = new RadioButton(host);
-                        option.setId(i + 1);
-                        option.setTextColor(TEXT);
-                        option.setText(estimate.profile().label + " · ≈ " + size(estimate.bytes())
-                                + " · ≈ " + duration(estimate.milliseconds()));
-                        option.setMinHeight(host.dp(44));
-                        profiles.addView(option, host.full());
-                    }
-                    profiles.check(VideoEngine.CompressionProfile.NORMAL.ordinal() + 1);
+                    profiles.show(measured);
                     refresh();
                 });
             } catch (Exception error) {
@@ -163,7 +145,7 @@ final class CompressionPanel extends ScrollView {
                     estimating = false;
                     name.setText("MP4 · AVI · WebM");
                     refresh();
-                    showError(error.getLocalizedMessage());
+                    CompressionControls.showError(host, error.getLocalizedMessage());
                 });
             }
         });
@@ -171,158 +153,22 @@ final class CompressionPanel extends ScrollView {
 
     private String size(long bytes) { return Formatter.formatFileSize(host, bytes); }
 
-    private static String duration(long milliseconds) {
-        long seconds = Math.max(1, Math.round(milliseconds / 1000.0));
-        if (seconds < 60) return seconds + " s";
-        long minutes = seconds / 60;
-        if (minutes < 60) return minutes + " min " + seconds % 60 + " s";
-        return minutes / 60 + " h " + minutes % 60 + " min";
-    }
-
-    private void showError(String message) {
-        String explanation = message == null || message.isBlank() ? "Le traitement vidéo a échoué."
-                : message.replace(host.getFilesDir().getAbsolutePath(), "[source]");
-        if (explanation.length() > 900) explanation = explanation.substring(0, 900);
-        new AlertDialog.Builder(host).setTitle("Traitement interrompu").setMessage(explanation)
-                .setPositiveButton("Fermer", null).show();
-    }
-
     private void discardStaging() {
         if (staging != null) MainActivity.deleteTree(staging.file().getParentFile());
         staging = null;
-        estimates = List.of();
-        profiles.removeAllViews();
+        profiles.show(List.of());
     }
 
     private void compress() {
-        int index = profiles.getCheckedRadioButtonId() - 1;
-        if (staging == null || index < 0 || index >= estimates.size()) return;
-        queue.add(staging, estimates.get(index));
+        var estimate = profiles.selected();
+        if (staging == null || estimate == null) return;
+        queue.add(staging, estimate);
         staging = null;
         discardStaging();
         name.setText("MP4 · AVI · WebM");
-        startService();
-        syncJobs();
+        CompressionControls.startService(host, queue);
+        tasks.syncJobs();
         refresh();
-        if (host.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                && !host.getPreferences(0).getBoolean("compression-notification-asked", false)) {
-            host.getPreferences(0).edit().putBoolean("compression-notification-asked", true).apply();
-            host.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 29);
-        }
-    }
-
-    private void startService() {
-        try {
-            CompressionService.start(host);
-        } catch (android.app.ForegroundServiceStartNotAllowedException error) {
-            queue.suspend();
-            showError("Android a bloqué le démarrage du traitement. Réessayez depuis l’onglet Compresser.");
-        }
-    }
-
-    private final Runnable jobTick = new Runnable() {
-        @Override public void run() {
-            if (closed || !isAttachedToWindow()) return;
-            if (isShown()) syncJobs();
-            postDelayed(this, 750);
-        }
-    };
-
-    @Override protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        post(jobTick);
-    }
-
-    @Override protected void onDetachedFromWindow() {
-        removeCallbacks(jobTick);
-        super.onDetachedFromWindow();
-    }
-
-    private void syncJobs() {
-        List<CompressionQueue.View> jobs = queue.list();
-        if (!sameRows(jobs, renderedJobs)) {
-            tasks.removeAllViews();
-            progressLabels.clear();
-            for (CompressionQueue.View job : jobs) addTask(job);
-        }
-        for (CompressionQueue.View job : jobs) {
-            TextView label = progressLabels.get(job.id());
-            if (label != null) label.setText(jobStatus(job));
-        }
-        renderedJobs = jobs;
-    }
-
-    private static boolean sameRows(List<CompressionQueue.View> current, List<CompressionQueue.View> previous) {
-        if (current.size() != previous.size()) return false;
-        for (int i = 0; i < current.size(); i++) {
-            CompressionQueue.View a = current.get(i), b = previous.get(i);
-            if (!a.id().equals(b.id()) || a.state() != b.state() || a.saved() != b.saved()) return false;
-        }
-        return true;
-    }
-
-    private String jobStatus(CompressionQueue.View job) {
-        return switch (job.state()) {
-            case QUEUED -> "En attente";
-            case RUNNING -> "Compression et vérification · " + job.percent() + " %";
-            case PAUSED -> "En pause · " + job.percent() + " %" + (job.error().isEmpty() ? "" : "\n" + job.error());
-            case COMPLETE -> job.resultBytes() < job.original().length()
-                    ? size(job.resultBytes()) + " · Images, son et horodatages vérifiés"
-                            + (job.saved() ? " · Enregistrée" : "")
-                    : "Aucun gain sans perte · Original conservé";
-            case FAILED -> "Traitement interrompu";
-            case CANCELLED -> "Annulée";
-        };
-    }
-
-    private void addTask(CompressionQueue.View job) {
-        LinearLayout card = host.panel();
-        card.addView(host.label(job.name(), 15, TEXT, true), host.full());
-        card.addView(host.label(job.profile().label + " · ≈ " + size(job.estimateBytes()) + " · ≈ "
-                + duration(job.estimateMillis()), 13, MUTED, false), host.full());
-        TextView state = host.label("", 13, TEXT, false);
-        progressLabels.put(job.id(), state);
-        card.addView(state, host.full());
-        LinearLayout buttons = host.row();
-        switch (job.state()) {
-            case QUEUED, RUNNING -> {
-                buttons.addView(host.button("Mettre en pause", false, () -> {
-                    queue.pause(job.id());
-                    syncJobs();
-                }), host.weight());
-                addCancel(buttons, job);
-            }
-            case PAUSED -> {
-                buttons.addView(host.button("Reprendre", true, () -> {
-                    queue.resume(job.id());
-                    startService();
-                    syncJobs();
-                }), host.weight());
-                addCancel(buttons, job);
-            }
-            case COMPLETE -> buttons.addView(host.button("Comparer", true, () -> inspect(job)), host.weight());
-            case FAILED -> buttons.addView(host.button("Détails", false, () -> showError(job.error())), host.weight());
-            case CANCELLED -> { }
-        }
-        if (job.state() == CompressionQueue.State.COMPLETE || job.state() == CompressionQueue.State.FAILED
-                || job.state() == CompressionQueue.State.CANCELLED) {
-            buttons.addView(host.button("Retirer", false, () -> new AlertDialog.Builder(host)
-                    .setTitle("Retirer la tâche ?").setMessage("La copie de travail et le résultat dans l’application seront effacés.")
-                    .setNegativeButton("Garder", null).setPositiveButton("Retirer", (dialog, which) -> {
-                        if (job.id().equals(selectedId)) closePreview();
-                        if (!queue.forget(job.id())) showError("L’annulation est en cours. Réessayez dans un instant.");
-                        syncJobs();
-                    }).show()), host.weight());
-        }
-        card.addView(buttons, host.full());
-        tasks.addView(card, host.full());
-    }
-
-    private void addCancel(LinearLayout buttons, CompressionQueue.View job) {
-        buttons.addView(host.button("Annuler", false, () -> {
-            queue.cancel(job.id());
-            syncJobs();
-        }), host.weight());
     }
 
     private void inspect(CompressionQueue.View job) {
@@ -383,7 +229,7 @@ final class CompressionPanel extends ScrollView {
         host.startJob("Enregistrement du résultat…", () -> host.saveDownload(output, basename + "-compresse" + suffix), uri -> {
             queue.saved(id);
             saved = true;
-            syncJobs();
+            tasks.syncJobs();
             refresh();
             new AlertDialog.Builder(host).setTitle("Vidéo enregistrée")
                     .setMessage("Le résultat est dans Téléchargements / Video Segmenter.")
@@ -449,7 +295,6 @@ final class CompressionPanel extends ScrollView {
 
     void close() {
         closed = true;
-        removeCallbacks(jobTick);
         estimator.cancel();
         estimateWorker.shutdownNow();
         discardStaging();

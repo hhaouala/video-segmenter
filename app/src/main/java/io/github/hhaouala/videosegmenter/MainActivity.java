@@ -2,7 +2,6 @@ package io.github.hhaouala.videosegmenter;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ContentValues;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.database.Cursor;
@@ -13,7 +12,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
@@ -135,7 +133,7 @@ public final class MainActivity extends Activity {
         engine = new VideoEngine(getApplicationInfo().nativeLibraryDir);
         buildScreen();
         update();
-        if (CompressionService.OPEN_COMPRESSION.equals(getIntent().getAction())) showTab(2, tabButtons);
+        openCompressionTab(getIntent());
         restore();
     }
 
@@ -382,6 +380,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        openCompressionTab(intent);
+    }
+
+    private void openCompressionTab(Intent intent) {
+        if (CompressionService.OPEN_MERGE.equals(intent.getAction())) showTab(1, tabButtons);
         if (CompressionService.OPEN_COMPRESSION.equals(intent.getAction())) showTab(2, tabButtons);
     }
 
@@ -658,7 +661,7 @@ public final class MainActivity extends Activity {
                     .setMessage(result.name + "\nDurée du fichier  " + format(result.duration))
                     .setNegativeButton("Fermer", null)
                     .setPositiveButton("Ouvrir", (dialog, which) -> {
-                        Intent openFile = new Intent(Intent.ACTION_VIEW).setDataAndType(result.uri, mime(result.name));
+                        Intent openFile = new Intent(Intent.ACTION_VIEW).setDataAndType(result.uri, VideoDownloads.mime(result.name));
                         openFile.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                         try { startActivity(openFile); }
                         catch (android.content.ActivityNotFoundException error) {
@@ -669,43 +672,20 @@ public final class MainActivity extends Activity {
     }
 
     Uri saveDownload(File output, String name) throws Exception {
-        return saveDownload(output, name, "Download/Video Segmenter");
+        return saveDownload(output, name, VideoDownloads.DIRECTORY);
     }
 
     private Uri saveDownload(File output, String name, String path) throws Exception {
-        ContentValues metadata = new ContentValues();
-        metadata.put(MediaStore.Downloads.DISPLAY_NAME, name);
-        metadata.put(MediaStore.Downloads.MIME_TYPE, mime(name));
-        metadata.put(MediaStore.Downloads.RELATIVE_PATH, path);
-        metadata.put(MediaStore.Downloads.IS_PENDING, 1);
-        Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, metadata);
-        if (uri == null) throw new IOException("Impossible d’enregistrer le montage dans Téléchargements.");
+        var resolver = getContentResolver();
+        Uri uri = VideoDownloads.reserve(resolver, name, path);
         try {
-            try (InputStream input = Files.newInputStream(output.toPath());
-                 OutputStream destination = getContentResolver().openOutputStream(uri)) {
-                if (destination == null) throw new IOException("Le fichier de destination est indisponible.");
-                transfer(input, destination, engine);
-            }
-            engine.checkCancelled();
-            metadata.clear();
-            metadata.put(MediaStore.Downloads.IS_PENDING, 0);
-            if (getContentResolver().update(uri, metadata, null, null) != 1) {
-                throw new IOException("Impossible de finaliser le montage dans Téléchargements.");
-            }
+            VideoDownloads.write(resolver, uri, output, engine, null);
+            VideoDownloads.publish(resolver, uri);
             return uri;
         } catch (Exception error) {
-            getContentResolver().delete(uri, null, null);
+            resolver.delete(uri, null, null);
             throw error;
         }
-    }
-
-    private static String mime(String name) {
-        String lower = name.toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".mov")) return "video/quicktime";
-        if (lower.endsWith(".mkv")) return "video/x-matroska";
-        if (lower.endsWith(".webm")) return "video/webm";
-        if (lower.endsWith(".avi")) return "video/x-msvideo";
-        return "video/mp4";
     }
 
     interface JobProgress {

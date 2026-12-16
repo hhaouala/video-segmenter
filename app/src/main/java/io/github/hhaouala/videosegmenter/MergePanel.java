@@ -44,32 +44,37 @@ final class MergePanel extends ScrollView {
     private static native long storageCreationTime(int fd);
 
     private record Item(Uri uri, String name, long time, String dateLabel, String batch) {}
-    private record Fingerprint(Item item, byte[] digest) {}
-    private record Prepared(File folder, MergePlanner.Plan plan, List<Fingerprint> sources) {}
-    private record Result(File output, Uri saved, byte[] digest, long duration,
-                          List<Fingerprint> sources, String name, long beforeBytes, long savedBytes) {}
-    private record Deletion(int count, List<Fingerprint> remaining) {}
+    private record Prepared(File folder, MergePlanner.Plan plan, List<CompressionQueue.MergeSource> sources) {}
+    private record Draft(VideoEngine.Source source, List<VideoEngine.CompressionEstimate> estimates,
+                         List<CompressionQueue.MergeSource> sources) {}
+    private record Result(CompressionQueue.View job, long duration) {}
+    private record Deletion(int count, List<CompressionQueue.MergeSource> remaining) {}
 
     private final MainActivity host;
     private final VideoEngine engine;
     private final ContentResolver resolver;
-    private final LinearLayout list, review, player;
+    private final LinearLayout list, review, player, compression;
+    private final CompressionQueue queue;
+    private final CompressionControls.Profiles profiles;
+    private final CompressionControls.Tasks tasks;
     private final PreviewView preview;
     private final SeekBar seek;
-    private final TextView status, time;
-    private final Button merge, play, fullscreen, confirm, delete;
+    private final TextView status, time, estimateSummary, comparison;
+    private final Button merge, play, fullscreen, confirm, delete, original, compressed;
     private List<Item> items = List.of();
-    private List<Fingerprint> deletable = List.of();
+    private List<CompressionQueue.MergeSource> deletable = List.of();
     private Result result;
+    private Draft draft;
     private Dialog fullscreenDialog;
     private Prepared pendingPreparation;
-    private boolean played, confirmed, triedProxy;
+    private boolean played, confirmed, triedProxy, showingOriginal;
 
     MergePanel(MainActivity host, VideoEngine engine) {
         super(host);
         this.host = host;
         this.engine = engine;
         resolver = host.getContentResolver();
+        queue = CompressionQueue.get(host);
         LinearLayout content = host.column();
         content.setPadding(host.dp(12), host.dp(8), host.dp(12), host.dp(20));
         addView(content, new LayoutParams(-1, -2));
@@ -84,10 +89,30 @@ final class MergePanel extends ScrollView {
         status = host.label("", 13, MUTED, false);
         content.addView(status, host.full());
 
+        compression = host.panel();
+        estimateSummary = host.label("", 13, MUTED, false);
+        compression.addView(estimateSummary, host.full());
+        profiles = new CompressionControls.Profiles(host);
+        compression.addView(profiles, host.full());
+        compression.addView(host.button("Lancer la compression", true, this::compress), host.full());
+        content.addView(compression, host.full());
+        tasks = new CompressionControls.Tasks(host, queue, true, this::inspect, id -> {
+            if (result != null && id.equals(result.job.id())) clearResult();
+        });
+        content.addView(tasks, host.full());
+
         review = host.panel();
         review.addView(host.label("Aperçu de la fusion", 16, TEXT, false));
+        comparison = host.label("", 13, MUTED, false);
+        review.addView(comparison, host.full());
         player = host.column();
         review.addView(player, host.full());
+        LinearLayout variants = host.row();
+        original = host.button("Original", false, () -> switchPreview(true, true));
+        compressed = host.button("Résultat", false, () -> switchPreview(false, true));
+        variants.addView(original, host.weight());
+        variants.addView(compressed, host.weight());
+        player.addView(variants, host.full());
         preview = new PreviewView(host);
         preview.setContentDescription("Vidéo fusionnée");
         preview.setListener(new PreviewView.Listener() {
@@ -155,6 +180,7 @@ final class MergePanel extends ScrollView {
                     .thenComparing(Item::name, String.CASE_INSENSITIVE_ORDER).thenComparing(item -> item.uri.toString()));
             return selected;
         }, selected -> {
+            discardDraft();
             clearResult();
             items = selected;
             status.setText("");
@@ -225,6 +251,8 @@ final class MergePanel extends ScrollView {
     private void merge() {
         if (items.size() < 2) return;
         pause();
+        discardDraft();
+        refresh();
         List<Item> ordered = items;
         host.startTrackedJob("Analyse des pistes…", progress -> prepare(ordered, progress), prepared -> {
             MergePlanner.Plan plan = prepared.plan;
@@ -253,25 +281,62 @@ final class MergePanel extends ScrollView {
         });
     }
 
-    private void showResult(Result produced) {
-        clearResult();
-        result = produced;
-        deletable = produced.sources;
-        String size = android.text.format.Formatter.formatFileSize(host, produced.savedBytes);
-        String compression = produced.savedBytes < produced.beforeBytes
-                ? android.text.format.Formatter.formatFileSize(host, produced.beforeBytes) + " → " + size + " · image et son vérifiés"
-                : size + " · aucun gain sans perte";
-        status.setText(produced.name + " enregistré dans Téléchargements / Video Segmenter.\n" + compression);
+    private void inspect(CompressionQueue.View selected) {
+        CompressionQueue.View job = queue.find(selected.id());
+        if (job == null) return;
+        host.startJob("Ouverture de la comparaison…", () -> engine.probe(job.result(), job.name()), source -> {
+            clearResult();
+            result = new Result(job, source.duration());
+            deletable = job.mergeSources();
+            String before = CompressionControls.size(host, job.original().length());
+            String after = CompressionControls.size(host, job.resultBytes());
+            boolean reduced = job.resultBytes() < job.original().length();
+            comparison.setText(job.name() + " · " + job.profile().label
+                    + "\nOriginal · " + before + "\nRésultat · " + after
+                    + (reduced ? "\nImages, son et horodatages vérifiés" : "\nAucun gain sans perte"));
+            status.setText("Fusion enregistrée dans Téléchargements / Video Segmenter.");
+            switchPreview(false, false);
+            post(() -> smoothScrollTo(0, review.getTop()));
+        });
+    }
+
+    private void switchPreview(boolean useOriginal, boolean retainPosition) {
+        if (result == null || (useOriginal && result.job.original().equals(result.job.result()))) return;
+        long position = retainPosition ? preview.currentTime() : 0;
+        pause();
+        showingOriginal = useOriginal;
+        triedProxy = false;
+        played = false;
+        preview.open(activeFile(), position);
         refresh();
-        preview.open(produced.output, 0);
-        post(() -> smoothScrollTo(0, review.getTop()));
+    }
+
+    private File activeFile() { return showingOriginal ? result.job.original() : result.job.result(); }
+
+    private void discardDraft() {
+        if (draft != null) MainActivity.deleteTree(draft.source.file().getParentFile());
+        draft = null;
+        profiles.show(List.of());
+    }
+
+    private void compress() {
+        var estimate = profiles.selected();
+        if (draft == null || estimate == null) return;
+        String id = queue.add(draft.source, estimate, draft.sources);
+        draft = null;
+        profiles.show(List.of());
+        status.setText("");
+        refresh();
+        tasks.showOnCompletion(id);
+        tasks.syncJobs();
+        CompressionControls.startService(host, queue);
     }
 
     private Prepared prepare(List<Item> ordered, MainActivity.JobProgress progress) throws Exception {
-        File folder = Files.createTempDirectory(host.getCacheDir().toPath(), "merge-").toFile();
+        File folder = Files.createTempDirectory(Files.createDirectories(queue.storage().toPath()), "merge-").toFile();
         boolean complete = false;
         try {
-            ArrayList<Fingerprint> sources = new ArrayList<>();
+            ArrayList<CompressionQueue.MergeSource> sources = new ArrayList<>();
             ArrayList<MergePlanner.Clip> clips = new ArrayList<>();
             int total = ordered.size();
             for (int i = 0; i < total; i++) {
@@ -282,7 +347,7 @@ final class MergePanel extends ScrollView {
                 try (InputStream input = open(item.uri); OutputStream copy = Files.newOutputStream(inputFile.toPath())) {
                     fingerprint = digest(input, copy);
                 }
-                sources.add(new Fingerprint(item, fingerprint));
+                sources.add(new CompressionQueue.MergeSource(item.uri, java.util.HexFormat.of().formatHex(fingerprint)));
                 clips.add(engine.probeMerge(inputFile, item.name));
             }
             engine.checkCancelled();
@@ -295,10 +360,18 @@ final class MergePanel extends ScrollView {
     }
 
     private void export(Prepared prepared) {
-        host.startTrackedJob("Préparation des segments…", progress -> createMerge(prepared, progress), this::showResult);
+        host.startTrackedJob("Préparation des segments…", progress -> createMerge(prepared, progress), assembled -> {
+            draft = assembled;
+            estimateSummary.setText(draft.source.name() + " · " + CompressionControls.size(host, draft.source.file().length())
+                    + "\nTaille et temps actif estimés sur des extraits de la fusion");
+            profiles.show(draft.estimates);
+            status.setText("");
+            refresh();
+            post(() -> smoothScrollTo(0, compression.getTop()));
+        });
     }
 
-    private Result createMerge(Prepared prepared, MainActivity.JobProgress progress) throws Exception {
+    private Draft createMerge(Prepared prepared, MainActivity.JobProgress progress) throws Exception {
         boolean complete = false;
         File folder = prepared.folder;
         MergePlanner.Plan plan = prepared.plan;
@@ -324,19 +397,12 @@ final class MergePanel extends ScrollView {
                 }
             }
             for (File part : parts) Files.delete(part.toPath());
-            progress.update("Compression sans perte et vérification…", 90);
-            VideoEngine.Compression compression = engine.compressLosslessly(verified, folder,
-                    value -> progress.update("Compression sans perte et vérification · " + value + " %", 90 + value * 8 / 100));
-            File finalFile = compression.file();
-            if (compression.savedSpace()) Files.delete(output.toPath());
-            progress.update("Enregistrement…", 99);
-            byte[] fingerprint;
-            try (InputStream input = Files.newInputStream(finalFile.toPath())) { fingerprint = digest(input, null); }
-            Uri saved = host.saveDownload(finalFile, name);
-            progress.update("Fusion terminée", 100);
+            progress.update("Mesure des profils de compression…", 90);
+            var estimates = engine.estimateCompression(verified, folder);
+            engine.checkCancelled();
+            progress.update("Profils de compression prêts", 100);
             complete = true;
-            return new Result(finalFile, saved, fingerprint, verified.duration(), prepared.sources, name,
-                    compression.originalBytes(), compression.resultBytes());
+            return new Draft(verified, estimates, prepared.sources);
         } finally {
             if (!complete) MainActivity.deleteTree(folder);
         }
@@ -429,16 +495,22 @@ final class MergePanel extends ScrollView {
             return;
         }
         triedProxy = true;
+        File input = activeFile();
+        File proxy = new File(result.job.original().getParentFile(), showingOriginal ? "apercu-original.mp4" : "apercu-resultat.mp4");
         host.startJob("Préparation de l’aperçu…", () -> {
-            File proxy = new File(result.output.getParentFile(), "apercu.mp4");
-            engine.preview(engine.probe(result.output, result.output.getName()), proxy);
+            if (!proxy.isFile()) {
+                try { engine.preview(engine.probe(input, input.getName()), proxy); }
+                catch (Exception error) { Files.deleteIfExists(proxy.toPath()); throw error; }
+            }
             return proxy;
-        }, proxy -> preview.open(proxy, 0));
+        }, output -> {
+            if (result != null && input.equals(activeFile())) preview.open(output, preview.currentTime());
+        });
     }
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (preview.ready() && !preview.isSeeking() && preview.currentTime() > 0) played = true;
+            if (!showingOriginal && preview.ready() && !preview.isSeeking() && preview.currentTime() > 0) played = true;
             refresh();
             if (preview.isPlaying()) postDelayed(this, 100);
         }
@@ -457,7 +529,7 @@ final class MergePanel extends ScrollView {
     }
 
     private void confirm() {
-        if (!played || !preview.ready() || result == null) return;
+        if (!played || showingOriginal || !preview.ready() || result == null) return;
         pause();
         confirmed = true;
         status.setText("Résultat confirmé. Vous pouvez supprimer les sources.");
@@ -474,21 +546,21 @@ final class MergePanel extends ScrollView {
 
     private void deleteSources() {
         Result validated = result;
-        List<Fingerprint> selected = deletable;
+        List<CompressionQueue.MergeSource> selected = deletable;
         host.startJob("Vérification et suppression des sources…", () -> {
-            try (InputStream exported = open(validated.saved)) {
-                if (!Arrays.equals(digest(exported, null), validated.digest)) {
+            try (InputStream exported = open(validated.job.exportUri())) {
+                if (!java.util.HexFormat.of().formatHex(digest(exported, null)).equals(validated.job.exportDigest())) {
                     throw new IOException("Le fichier fusionné a changé ou n’est plus lisible. Les sources sont conservées.");
                 }
             }
-            ArrayList<Fingerprint> remaining = new ArrayList<>();
+            ArrayList<CompressionQueue.MergeSource> remaining = new ArrayList<>();
             int deleted = 0;
-            for (Fingerprint fingerprint : selected) {
+            for (CompressionQueue.MergeSource fingerprint : selected) {
                 try {
                     byte[] current;
-                    try (InputStream original = open(fingerprint.item.uri)) { current = digest(original, null); }
-                    if (Arrays.equals(current, fingerprint.digest)
-                            && DocumentsContract.deleteDocument(resolver, fingerprint.item.uri)) {
+                    try (InputStream original = open(fingerprint.uri())) { current = digest(original, null); }
+                    if (java.util.HexFormat.of().formatHex(current).equals(fingerprint.digest())
+                            && DocumentsContract.deleteDocument(resolver, fingerprint.uri())) {
                         deleted++;
                     } else remaining.add(fingerprint);
                 } catch (Exception error) {
@@ -498,6 +570,7 @@ final class MergePanel extends ScrollView {
             return new Deletion(deleted, remaining);
         }, outcome -> {
             deletable = outcome.remaining;
+            queue.updateMergeSources(validated.job.id(), outcome.remaining);
             String message = outcome.count + (outcome.count == 1 ? " source supprimée." : " sources supprimées.");
             int remaining = outcome.remaining.size();
             if (remaining > 0) message += " " + remaining + (remaining == 1 ? " source conservée." : " sources conservées.")
@@ -511,12 +584,17 @@ final class MergePanel extends ScrollView {
 
     private void refresh() {
         merge.setEnabled(items.size() >= 2);
+        compression.setVisibility(draft == null ? View.GONE : View.VISIBLE);
         review.setVisibility(result == null ? View.GONE : View.VISIBLE);
+        original.setEnabled(result != null && !result.job.original().equals(result.job.result()));
+        original.setSelected(showingOriginal);
+        compressed.setEnabled(result != null);
+        compressed.setSelected(result != null && !showingOriginal);
         play.setEnabled(preview.ready());
         fullscreen.setEnabled(preview.ready());
         play.setText(preview.isPlaying() ? "Pause" : "Lire");
         seek.setEnabled(preview.ready());
-        confirm.setEnabled(played && preview.ready() && !confirmed);
+        confirm.setEnabled(played && !showingOriginal && preview.ready() && !confirmed);
         delete.setEnabled(confirmed && !deletable.isEmpty());
         if (result != null) {
             long position = preview.currentTime();
@@ -563,13 +641,14 @@ final class MergePanel extends ScrollView {
         if (fullscreenDialog != null) fullscreenDialog.dismiss();
         pause();
         preview.close();
-        if (result != null) MainActivity.deleteTree(result.output.getParentFile());
         result = null;
         deletable = List.of();
-        played = confirmed = triedProxy = false;
+        played = confirmed = triedProxy = showingOriginal = false;
+        refresh();
     }
 
     void close() {
+        discardDraft();
         clearResult();
         if (pendingPreparation != null) {
             MainActivity.deleteTree(pendingPreparation.folder);

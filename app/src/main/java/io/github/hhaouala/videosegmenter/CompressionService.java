@@ -17,6 +17,7 @@ public final class CompressionService extends Service {
     private static final String CHANNEL = "compression";
     private static final int NOTIFICATION = 31;
     static final String OPEN_COMPRESSION = "io.github.hhaouala.videosegmenter.OPEN_COMPRESSION";
+    static final String OPEN_MERGE = "io.github.hhaouala.videosegmenter.OPEN_MERGE";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private CompressionQueue queue;
     private NotificationManager notifications;
@@ -37,7 +38,8 @@ public final class CompressionService extends Service {
         int type = Build.VERSION.SDK_INT >= 35 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
                 : ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
         try {
-            startForeground(NOTIFICATION, notification(0, 0), type);
+            startForeground(NOTIFICATION, notification(0, 0, queue.list().stream().filter(job -> job.state() == CompressionQueue.State.QUEUED
+                    || job.state() == CompressionQueue.State.RUNNING).findFirst().map(CompressionQueue.View::isMerge).orElse(false)), type);
             handler.removeCallbacks(update);
             handler.post(update);
         } catch (android.app.ForegroundServiceStartNotAllowedException error) {
@@ -56,16 +58,21 @@ public final class CompressionService extends Service {
                 return;
             }
             int percent = 0;
+            boolean first = true;
+            boolean merge = false;
             for (CompressionQueue.View job : queue.list()) {
-                if (job.state() == CompressionQueue.State.RUNNING) percent += job.percent();
+                if (job.state() != CompressionQueue.State.RUNNING) continue;
+                percent += job.percent();
+                if (first) merge = job.isMerge();
+                first = false;
             }
-            notifications.notify(NOTIFICATION, notification(active, percent / active));
+            notifications.notify(NOTIFICATION, notification(active, percent / active, merge));
             handler.postDelayed(this, 750);
         }
     };
 
-    private Notification notification(int active, int percent) {
-        Intent open = new Intent(this, MainActivity.class).setAction(OPEN_COMPRESSION)
+    private Notification notification(int active, int percent, boolean merge) {
+        Intent open = new Intent(this, MainActivity.class).setAction(merge ? OPEN_MERGE : OPEN_COMPRESSION)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setContentTitle("Video Segmenter").setContentText(active > 1 ? active + " compressions en cours"

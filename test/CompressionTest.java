@@ -54,6 +54,24 @@ public final class CompressionTest {
         if (Math.abs(merged.duration() - 2000) > 100) throw new AssertionError(merged);
         System.out.println("Segmentation et fusion AVI vérifiées.");
 
+        var mergeEstimates = engine.estimateCompression(merged, workspace);
+        if (mergeEstimates.size() != VideoEngine.CompressionProfile.values().length) {
+            throw new AssertionError(mergeEstimates);
+        }
+        for (var estimate : mergeEstimates) {
+            var profileWorkspace = Files.createTempDirectory(workspace.toPath(), "merged-profile").toFile();
+            var compressed = engine.compressLosslessly(merged, profileWorkspace, estimate.profile(), percent -> {});
+            if (!compressed.savedSpace() || !compressed.file().getName().endsWith(".avi")
+                    || estimate.bytes() <= 0 || estimate.milliseconds() <= 0) {
+                throw new AssertionError(estimate + " " + compressed);
+            }
+            var verified = engine.probe(compressed.file(), compressed.file().getName());
+            if (Math.abs(verified.duration() - merged.duration()) > 100 || verified.audio().size() != merged.audio().size()) {
+                throw new AssertionError(verified);
+            }
+        }
+        System.out.println("Les quatre profils et leurs estimations ont été vérifiés sur un fichier fusionné.");
+
         try {
             engine.probe(new File(folder, "corrupt.mp4"), "corrupt.mp4");
             throw new AssertionError("Corruption ignorée.");
