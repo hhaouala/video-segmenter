@@ -345,12 +345,10 @@ final class MergePanel extends ScrollView {
             } else {
                 assemblyActions(encoding, op);
             }
-            if (mayExport(op.state())) {
-                String originalSize = CompressionControls.size(host, op.merged().length());
-                boolean directRecommended = op.estimates().stream().allMatch(estimate -> estimate.bytes() >= op.merged().length() * 0.999);
-                encoding.addView(host.button("Enregistrer sans compression · " + originalSize, directRecommended,
-                        () -> launchCompression(op, null)), host.full());
-            }
+            String originalSize = CompressionControls.size(host, op.merged().length());
+            boolean directRecommended = op.estimates().stream().allMatch(estimate -> estimate.bytes() >= op.merged().length() * 0.999);
+            encoding.addView(host.button("Enregistrer sans compression · " + originalSize, directRecommended,
+                    () -> launchCompression(op, null)), host.full());
         }
         operationBody.addView(encoding, host.full());
 
@@ -441,6 +439,7 @@ final class MergePanel extends ScrollView {
     }
 
     private void launchCompression(MergeOperations.View op, VideoEngine.CompressionEstimate estimate) {
+        if (estimate == null) operations.cancel(op.id());
         queue.addOperation(op.id(), op.name(), op.merged(), estimate, op.sources());
         startService();
     }
