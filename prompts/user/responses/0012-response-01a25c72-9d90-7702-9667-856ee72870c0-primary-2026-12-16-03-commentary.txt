@@ -1,0 +1,7 @@
+Model: gpt-6.2-sol
+Reasoning effort: high
+Evidence: rollout-2026-12-09T20-15-45-01a25c72-9d90-7702-9667-856ee72870c0.jsonl:2502 (turn_context), :2780 (response_item)
+Association: Même identifiant de tour, après l’entrée et avant la suivante dans le journal.
+Phase: commentary
+--- RAW RESPONSE BODY ---
+Brave ouvre bien le sélecteur multimédia d’Android sur le Magic V6. Je compare l’ordre des lots synthétiques dans ce sélecteur et je vérifie les quatre profils sur des MP4, AVI et WebM.

@@ -1,0 +1,7 @@
+Model: gpt-6.2-sol
+Reasoning effort: high
+Evidence: rollout-2026-12-09T20-15-45-01a25c72-9d90-7702-9667-856ee72870c0.jsonl:2502 (turn_context), :2589 (response_item)
+Association: Même identifiant de tour, après l’entrée et avant la suivante dans le journal.
+Phase: commentary
+--- RAW RESPONSE BODY ---
+La file permet de lancer deux compressions à la fois et de mettre un processus d’encodage en pause pour libérer une place. Le code Chromium confirme que certains sélecteurs trient par date d’ajout. J’ai adapté la publication des segments à cet ordre et je vais vérifier le parcours dans Brave sur le Magic V6.

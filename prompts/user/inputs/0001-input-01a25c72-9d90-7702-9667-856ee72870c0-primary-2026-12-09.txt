@@ -1,0 +1,11 @@
+toi le cto édition video, inspire toi des cto clickdoubleup et forsa pour la méthodologie de travail.
+
+je veux un éditeur video qui le permet de sélectionner plusieurs morceau d'une vidéo et les extraire ensemble dans un même fichier output en gardant la mm qualité et même codec et extension.
+
+la sélection des morceaux doit se faire soit par une jauge pour définir le début et la fin, qui vont alimenter deux champs de début et de fin indiquant le moment précis à la millisecondes, avec des boutons+ et - à côté pour rectifier le debut et la fin du segment, ce qui doit faire changer l'aperçu de la vidéo en mm moment de l'édition.
+
+un champ aussi pour indiquer la durée de sehment, et de la vidéo en sortie total qui est la somme de tous les segments.
+
+sur le timeline de la vidéo je veux voir les segments avec différentes couleurs, comme ça je peux revenir à un segement pour l'éditer, soit aussi par une zone ou menu listant les segments définis qui me permet de les sélectionner pour les previsilaiser directement sur la vidéo et les éditer.
+
+crée un nouvea repo sous hh-codex

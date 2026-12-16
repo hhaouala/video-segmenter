@@ -1,0 +1,7 @@
+Model: gpt-6.2-sol
+Reasoning effort: xhigh
+Evidence: rollout-2026-12-09T20-15-45-01a25c72-9d90-7702-9667-856ee72870c0.jsonl:404 (turn_context), :974 (response_item)
+Association: Même identifiant de tour, après l’entrée et avant la suivante dans le journal.
+Phase: commentary
+--- RAW RESPONSE BODY ---
+La recette avec la version de FFmpeg embarquée a révélé un décalage d’une milliseconde entre deux paquets audio WebM. J’ai corrigé la jointure pour conserver les paquets d’origine et je revérifie l’APK signé. Le Magic V6 ne présente toujours pas de port ADB utilisable.

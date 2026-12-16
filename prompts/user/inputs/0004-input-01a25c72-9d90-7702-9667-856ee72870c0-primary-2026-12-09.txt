@@ -1,0 +1,1 @@
+rajoute moi la possibilité de faire un autosplit de la video en des segments de 29 secondes au maximum

@@ -1,0 +1,4 @@
+je veux que la tâche de compression se fasse en background, et que je puisse lancer plusieurs compression en //, et de mettre en pause une compression pour libérer la bande passante de calcul pour une tâche.
+d'ailleurs pour chaque tâche de compression je veux que tu me proposes plusieurs profil de compression (faible normal high exp) tous sans perte de qualité impérativement et me donner une estimation de taille final de chaque profil.
+
+bug : quand j'essaie de sélectionner un segment depuis le navigateur Brave, sur l'explorateur de fichiers qu'il ouvre, je vois que les segments ne sont pas ordonné, contrairement à l'explorateur de fichiers Files de google par exp où les séquences semblent bien ordonnées. à reproduire et à fixer

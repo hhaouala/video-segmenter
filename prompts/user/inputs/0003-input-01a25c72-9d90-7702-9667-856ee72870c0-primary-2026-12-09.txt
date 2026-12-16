@@ -1,0 +1,2 @@
+je veux une apk Android sur mon magic v6 et non une webapp. mets ça sur une branche backup_webapp, et refais sur main une apk android.
+nom de l'App doit respecter le nom du repo

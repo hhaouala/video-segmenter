@@ -1,0 +1,4 @@
+le process de funsion est très très très long. faut il vraiment convertir tous les segments ? on ne peut pas analyser rapidement toutes les videos et constater ceux qui ont différents codec ou pistes manquantes et les aligner sur les autres, au lieu de tt convertir ?
+aussi, on doit paralléliser la conversion des segments.
+
+sinon, je veux une indication sur l'avancement de la conversion et la fusion.

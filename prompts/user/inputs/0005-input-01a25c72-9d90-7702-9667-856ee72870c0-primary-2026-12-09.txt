@@ -1,0 +1,9 @@
+je veux pouvoir fusionner des segments que je sélectionne à partir de mon stockage dont leur ordre dans la vidéo fusionné se base sur la date de création sur le stockage.
+ 
+je veux pouvoir previsialiser le résultat de la fusion.
+
+je veux pouvoir supprimer les fichiers qui ont servi à la création de la video fusion une fois que je confirme visuellement le résultat.
+
+crée tt ça dans un deuxième onglet de l'App 
+
+traite tous les points que j'ai mis dans mon premier prompt

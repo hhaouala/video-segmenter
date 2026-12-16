@@ -1,0 +1,7 @@
+Model: gpt-6.2-sol
+Reasoning effort: xhigh
+Evidence: rollout-2026-12-09T20-15-45-01a25c72-9d90-7702-9667-856ee72870c0.jsonl:10 (turn_context), :271 (response_item)
+Association: Même identifiant de tour, après l’entrée et avant la suivante dans le journal.
+Phase: commentary
+--- RAW RESPONSE BODY ---
+Le parcours a passé la recette dans Chromium, du tracé d’un segment au téléchargement du montage. Les essais FFmpeg ont aussi révélé un décalage d’images clés sur les WebM avec audio Opus. Il est corrigé et je l’ajoute aux tests de régression.

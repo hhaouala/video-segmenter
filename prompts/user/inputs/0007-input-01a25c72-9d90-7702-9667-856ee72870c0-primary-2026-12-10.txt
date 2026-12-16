@@ -1,0 +1,2 @@
+interdit de lire le contenu des fichiers.
+fixe cette erreur sans lire les fichiers<image name=[Image #1] path="[CHEMIN PRIVÉ DE LA PIÈCE JOINTE MASQUÉ]"></image>

@@ -1,0 +1,5 @@
+la video de depart fait 56mo de taille, avec segmentation et conversion et fusion, le résultat fait 516mo.
+je veux que tu m'intégres une compression sur la video fusionnée automatique sans perte de qualité.
+fais moi un 3eme onglet de comprssion video, où je oeux tester ton mécanisme sur des vidéos de ma galerie et confirmer la non perte de qualité et la compression de la taille.
+toute l'appli et ton mécanisme de compression doit supporte les formats video mp4, avi, webm, sinon indiquer clairement ce qui n'est pas supporté sur une popup lorsqu'on lui passe un format ou un codec non supportés, ou un fichier corrompu.
+sur la prévisualisation de la video fusionnée, je veux pouvoir agrandir la fenêtre.

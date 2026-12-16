@@ -1,0 +1,4 @@
+rajoute moi sur la fenêtre de previsialisation de decoupe, des boutons pour faire  le saut de 5s ou 10s ou 1min, allongé en bas de la video.
+le process actuel de définition de segments n'est pas bon  je veux plutôt pouvoir :
+- créer un nouveau segment avec date de debut qui correspond à la position actuelle sur le timeline
+- avoir deux boutons definir set start debut, set end, qui vont remplacer respectueusement le moment de debut et de fin d'un segment sélectionné, telle que le segment sélectionné doit être indiqué à leurs côtés quelque part pour faciliter le suivi

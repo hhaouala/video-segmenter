@@ -1,0 +1,7 @@
+Model: gpt-6.2-sol
+Reasoning effort: high
+Evidence: rollout-2026-12-09T20-15-45-01a25c72-9d90-7702-9667-856ee72870c0.jsonl:1826 (turn_context), :1919 (response_item)
+Association: Même identifiant de tour, après l’entrée et avant la suivante dans le journal.
+Phase: commentary
+--- RAW RESPONSE BODY ---
+Sur le test synthétique, une vidéo est copiée intégralement, une autre conserve ses images et reçoit seulement une piste audio, et seule la troisième est réencodée côté vidéo. L’ordre de fusion reste celui de la liste. La préparation utilise jusqu’à deux tâches en parallèle.

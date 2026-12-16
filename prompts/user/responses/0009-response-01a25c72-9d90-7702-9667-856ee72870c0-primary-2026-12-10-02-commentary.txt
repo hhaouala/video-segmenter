@@ -1,0 +1,7 @@
+Model: gpt-6.2-sol
+Reasoning effort: high
+Evidence: rollout-2026-12-09T20-15-45-01a25c72-9d90-7702-9667-856ee72870c0.jsonl:1992 (turn_context), :2156 (response_item)
+Association: Même identifiant de tour, après l’entrée et avant la suivante dans le journal.
+Phase: commentary
+--- RAW RESPONSE BODY ---
+Sur les vidéos synthétiques, la compression a réduit la taille en AVI et en MP4 sans modifier les images ni le son décodés. Le test WebM a révélé une durée déclarée différente après réécriture du conteneur, alors que les images, le son et leurs horodatages étaient identiques. Je corrige ce cas. Une vidéo déjà bien compressée peut garder sa taille.
