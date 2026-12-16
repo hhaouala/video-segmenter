@@ -16,6 +16,18 @@ import java.util.Locale;
 final class VideoDownloads {
     static final String DIRECTORY = "Download/Video Segmenter";
 
+    static Uri save(ContentResolver resolver, File output, String name, String path, VideoEngine engine) throws Exception {
+        Uri uri = reserve(resolver, name, path);
+        try {
+            write(resolver, uri, output, engine, null);
+            publish(resolver, uri);
+            return uri;
+        } catch (Exception error) {
+            resolver.delete(uri, null, null);
+            throw error;
+        }
+    }
+
     static Uri reserve(ContentResolver resolver, String name, String path) throws IOException {
         ContentValues metadata = new ContentValues();
         metadata.put(MediaStore.Downloads.DISPLAY_NAME, name);

@@ -1,0 +1,7 @@
+Model: gpt-6.2-sol
+Reasoning effort: high
+Evidence: rollout-2026-12-09T20-15-45-01a25c72-9d90-7702-9667-856ee72870c0.jsonl:3586 (turn_context), :3641 (response_item)
+Association: Même identifiant de tour, après l’entrée et avant la suivante dans le journal.
+Phase: commentary
+--- RAW RESPONSE BODY ---
+Oui. Le contrôle sans perte exige des images et un son identiques après décodage. Si l’encodage d’origine est déjà efficace, un réencodage sans perte peut produire un fichier plus gros. Les quatre valeurs à 363 Mo sont des estimations. Vu le temps annoncé, j’ajoute dans la nouvelle interface une option pour enregistrer la fusion directement quand aucun profil ne prévoit de gain.

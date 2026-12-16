@@ -28,7 +28,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -95,7 +94,9 @@ public final class MainActivity extends Activity {
     private TextView sourceName, sourceDetails, positionText, totalText, emptyPreview, cursorSegment, emptySegments, status;
     private Button open, play, readClip, add, split, export, markStart, markEnd;
     private final ArrayList<Button> jumpButtons = new ArrayList<>();
-    private AlertDialog progress;
+    private LinearLayout cutProgress;
+    private TextView cutProgressText;
+    private Button cancelCut;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (preview.isPlaying()) {
@@ -300,6 +301,18 @@ public final class MainActivity extends Activity {
 
         status = label("", 12, MUTED, false);
         content.addView(status, full());
+        cutProgress = row();
+        cutProgress.setPadding(dp(12), dp(4), dp(12), dp(4));
+        cutProgressText = label("", 13, TEXT, false);
+        cutProgress.addView(cutProgressText, weight());
+        cancelCut = button("Annuler", false, () -> {
+            cancelCut.setEnabled(false);
+            cutProgressText.setText("Annulation…");
+            engine.cancel();
+        });
+        cutProgress.addView(cancelCut);
+        cutProgress.setVisibility(View.GONE);
+        cutPage.addView(cutProgress, full());
         LinearLayout footer = row();
         footer.setBackgroundColor(PANEL);
         footer.setPadding(dp(16), dp(7), dp(16), dp(7));
@@ -311,10 +324,10 @@ public final class MainActivity extends Activity {
         export = button("Exporter", true, this::chooseMode);
         footer.addView(export);
         cutPage.addView(footer, full());
-        mergePanel = new MergePanel(this, engine);
+        mergePanel = new MergePanel(this);
         mergePanel.setVisibility(View.GONE);
         root.addView(mergePanel, new LinearLayout.LayoutParams(-1, 0, 1));
-        compressionPanel = new CompressionPanel(this, engine);
+        compressionPanel = new CompressionPanel(this);
         compressionPanel.setVisibility(View.GONE);
         root.addView(compressionPanel, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
@@ -389,7 +402,6 @@ public final class MainActivity extends Activity {
     }
 
     private void showTab(int page, Button[] tabs) {
-        if (busy) return;
         pause();
         mergePanel.pause();
         compressionPanel.pause();
@@ -671,78 +683,30 @@ public final class MainActivity extends Activity {
         });
     }
 
-    Uri saveDownload(File output, String name) throws Exception {
+    private Uri saveDownload(File output, String name) throws Exception {
         return saveDownload(output, name, VideoDownloads.DIRECTORY);
     }
 
     private Uri saveDownload(File output, String name, String path) throws Exception {
-        var resolver = getContentResolver();
-        Uri uri = VideoDownloads.reserve(resolver, name, path);
-        try {
-            VideoDownloads.write(resolver, uri, output, engine, null);
-            VideoDownloads.publish(resolver, uri);
-            return uri;
-        } catch (Exception error) {
-            resolver.delete(uri, null, null);
-            throw error;
-        }
+        return VideoDownloads.save(getContentResolver(), output, name, path, engine);
     }
 
     interface JobProgress {
         void update(String message, int percent);
     }
 
-    interface TrackedJob<T> {
-        T run(JobProgress progress) throws Exception;
-    }
-
-    <T> void startJob(String message, Job<T> action, Consumer<T> done) {
-        startJob(message, false, progress -> action.run(), done);
-    }
-
-    <T> void startTrackedJob(String message, TrackedJob<T> action, Consumer<T> done) {
-        startJob(message, true, action, done);
-    }
-
-    private <T> void startJob(String message, boolean tracked, TrackedJob<T> action, Consumer<T> done) {
+    private <T> void startJob(String message, Job<T> action, Consumer<T> done) {
         if (busy || isFinishing() || isDestroyed()) return;
         busy = true;
         status.setText("");
         engine.resetCancellation();
         updateControls();
-        LinearLayout display = tracked ? column() : row();
-        display.setPadding(dp(20), dp(12), dp(20), dp(12));
-        TextView explanation = label(message, 14, TEXT, false);
-        ProgressBar bar = tracked ? new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-                : new ProgressBar(this);
-        if (tracked) {
-            bar.setIndeterminate(false);
-            bar.setMax(100);
-            display.addView(explanation, full());
-            display.addView(bar, full());
-        } else {
-            display.addView(bar, new LinearLayout.LayoutParams(dp(26), dp(26)));
-            explanation.setPadding(dp(14), 0, 0, 0);
-            display.addView(explanation, weight());
-        }
-        progress = new AlertDialog.Builder(this).setTitle("Video Segmenter").setView(display)
-                .setNegativeButton("Annuler", null).setCancelable(false).create();
-        progress.show();
-        progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(view -> {
-            view.setEnabled(false);
-            explanation.setText("Annulation…");
-            engine.cancel();
-        });
-
-        AlertDialog jobDialog = progress;
-        JobProgress report = (stage, percent) -> runOnUiThread(() -> {
-            if (progress != jobDialog || !jobDialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled()) return;
-            explanation.setText(stage + " · " + percent + " %");
-            bar.setProgress(percent);
-        });
+        cutProgressText.setText(message);
+        cancelCut.setEnabled(true);
+        cutProgress.setVisibility(View.VISIBLE);
         worker.execute(() -> {
             try {
-                T value = action.run(report);
+                T value = action.run();
                 runOnUiThread(() -> { if (finishJob()) done.accept(value); });
             } catch (Exception error) {
                 Log.w("VideoSegmenter", message + " " + error.getClass().getSimpleName());
@@ -754,8 +718,7 @@ public final class MainActivity extends Activity {
                             .replace(getCacheDir().getAbsolutePath(), "[cache]");
                     if (explanationText.length() > 900) explanationText = explanationText.substring(0, 900);
                     status.setText(explanationText);
-                    new AlertDialog.Builder(this).setTitle("Traitement interrompu")
-                            .setMessage(explanationText).setPositiveButton("Fermer", null).show();
+                    if (cutPage.isShown()) CompressionControls.showError(this, explanationText);
                 });
             }
         });
@@ -763,8 +726,7 @@ public final class MainActivity extends Activity {
 
     private boolean finishJob() {
         if (isDestroyed() || isFinishing()) return false;
-        progress.dismiss();
-        progress = null;
+        cutProgress.setVisibility(View.GONE);
         busy = false;
         updateControls();
         return true;
@@ -1139,6 +1101,11 @@ public final class MainActivity extends Activity {
         sizePreview();
     }
 
+    @Override public void onBackPressed() {
+        if (mergePanel.isShown() && mergePanel.backToOperations()) return;
+        super.onBackPressed();
+    }
+
     @Override protected void onPause() {
         pause();
         save();
@@ -1154,7 +1121,6 @@ public final class MainActivity extends Activity {
         preview.close();
         mergePanel.close();
         compressionPanel.close();
-        if (progress != null) progress.dismiss();
         super.onDestroy();
     }
 

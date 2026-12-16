@@ -20,8 +20,9 @@ final class CompressionPanel extends ScrollView {
     private static final int MUTED = 0xffb3bfd0;
     private final MainActivity host;
     private final VideoEngine engine;
+    private final PanelWorker reviewWorker;
     private final PreviewView preview;
-    private final TextView name, comparison, time;
+    private final TextView name, comparison, time, reviewStatus;
     private final Button choose;
     private final CompressionControls.Tasks tasks;
     private final CompressionControls.Profiles profiles;
@@ -40,10 +41,11 @@ final class CompressionPanel extends ScrollView {
     private boolean proxyAttempted;
     private boolean saved;
 
-    CompressionPanel(MainActivity host, VideoEngine engine) {
+    CompressionPanel(MainActivity host) {
         super(host);
         this.host = host;
-        this.engine = engine;
+        reviewWorker = new PanelWorker(host);
+        engine = reviewWorker.engine;
         queue = CompressionQueue.get(host);
         estimator = new VideoEngine(host.getApplicationInfo().nativeLibraryDir);
         LinearLayout content = host.column();
@@ -66,6 +68,8 @@ final class CompressionPanel extends ScrollView {
         content.addView(tasks, host.full());
 
         LinearLayout review = host.panel();
+        reviewStatus = host.label("", 13, MUTED, false);
+        review.addView(reviewStatus, host.full());
         comparison = host.label("", 14, TEXT, false);
         review.addView(comparison, host.full());
         LinearLayout variants = host.row();
@@ -118,13 +122,13 @@ final class CompressionPanel extends ScrollView {
         if (closed || estimating) return;
         discardStaging();
         estimating = true;
-        name.setText("Import et mesure des quatre profils…");
+        name.setText("Import et mesure des trois profils…");
         refresh();
         estimateWorker.execute(() -> {
             VideoEngine.Source imported = null;
             try {
                 imported = host.importSource(uri, queue.storage(), estimator);
-                List<VideoEngine.CompressionEstimate> measured = estimator.estimateCompression(imported, imported.file().getParentFile());
+                List<VideoEngine.CompressionEstimate> measured = estimator.estimateQuality(imported, imported.file().getParentFile(), percent -> {});
                 VideoEngine.Source candidate = imported;
                 host.runOnUiThread(() -> {
                     if (closed) {
@@ -134,7 +138,7 @@ final class CompressionPanel extends ScrollView {
                     staging = candidate;
                     estimating = false;
                     name.setText(staging.name() + " · " + size(staging.file().length())
-                            + "\nTaille et temps actif estimés sur des extraits");
+                            + "\nTaille et temps actif estimés sur des extraits · Résolution conservée");
                     profiles.show(measured);
                     refresh();
                 });
@@ -172,14 +176,15 @@ final class CompressionPanel extends ScrollView {
     }
 
     private void inspect(CompressionQueue.View job) {
-        host.startJob("Ouverture de la comparaison…", () -> engine.probe(job.original(), job.name()), imported -> {
+        reviewJob("Ouverture de la comparaison…", () -> engine.probe(job.original(), job.name()), imported -> {
             closePreview();
             selectedId = job.id();
             source = imported;
             result = new VideoEngine.Compression(job.result(), job.original().length(), job.resultBytes());
             saved = job.saved();
             comparison.setText(job.name() + "\nOriginal · " + size(result.originalBytes()) + "\nRésultat · "
-                    + size(result.resultBytes()) + (result.savedSpace() ? "\nImages, son et horodatages vérifiés" : "\nOriginal conservé"));
+                    + size(result.resultBytes()) + (result.savedSpace() ? (job.lossy() ? "\nVidéo et son contrôlés" : "\nImages, son et horodatages vérifiés")
+                            : "\nOriginal conservé"));
             switchPreview(result.savedSpace(), false);
             post(() -> smoothScrollTo(0, ((android.view.View) preview.getParent()).getTop()));
         });
@@ -209,7 +214,7 @@ final class CompressionPanel extends ScrollView {
         proxyAttempted = true;
         File input = activeFile();
         File proxy = new File(source.file().getParentFile(), showingReduced ? "apercu-resultat.mp4" : "apercu-original.mp4");
-        host.startJob("Préparation d’un aperçu compatible…", () -> {
+        reviewJob("Préparation d’un aperçu compatible…", () -> {
             if (!proxy.isFile()) {
                 try { engine.preview(engine.probe(input, input.getName()), proxy); }
                 catch (Exception error) { java.nio.file.Files.deleteIfExists(proxy.toPath()); throw error; }
@@ -226,7 +231,8 @@ final class CompressionPanel extends ScrollView {
         String basename = source.name().substring(0, source.name().length() - suffix.length());
         String id = selectedId;
         File output = result.file();
-        host.startJob("Enregistrement du résultat…", () -> host.saveDownload(output, basename + "-compresse" + suffix), uri -> {
+        reviewJob("Enregistrement du résultat…", () -> VideoDownloads.save(host.getContentResolver(), output,
+                basename + "-compresse" + suffix, VideoDownloads.DIRECTORY, engine), uri -> {
             queue.saved(id);
             saved = true;
             tasks.syncJobs();
@@ -269,7 +275,7 @@ final class CompressionPanel extends ScrollView {
         original.setSelected(source != null && !showingReduced);
         reduced.setEnabled(result != null && result.savedSpace());
         reduced.setSelected(showingReduced);
-        save.setEnabled(result != null && result.savedSpace() && !saved);
+        save.setEnabled(result != null && result.savedSpace() && !saved && !reviewWorker.busy());
         play.setEnabled(preview.ready());
         play.setText(preview.isPlaying() ? "Pause" : "Lire");
         seek.setEnabled(preview.ready());
@@ -293,8 +299,24 @@ final class CompressionPanel extends ScrollView {
         refresh();
     }
 
+    private <T> void reviewJob(String message, MainActivity.Job<T> task, java.util.function.Consumer<T> done) {
+        if (reviewWorker.busy()) return;
+        reviewStatus.setText(message);
+        reviewWorker.run(task, value -> {
+            reviewStatus.setText("");
+            done.accept(value);
+            refresh();
+        }, error -> {
+            reviewStatus.setText("");
+            CompressionControls.showError(host, error.getLocalizedMessage());
+            refresh();
+        });
+        refresh();
+    }
+
     void close() {
         closed = true;
+        reviewWorker.close();
         estimator.cancel();
         estimateWorker.shutdownNow();
         discardStaging();

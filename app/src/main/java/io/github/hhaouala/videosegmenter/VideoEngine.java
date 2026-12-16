@@ -626,11 +626,159 @@ final class VideoEngine {
             this.ffv1Context = ffv1Context;
             this.ffv1Gop = ffv1Gop;
         }
+
+        String label(boolean lossy) { return lossy && this == NORMAL ? "Medium" : label; }
     }
 
-    record CompressionEstimate(CompressionProfile profile, long bytes, long milliseconds) {}
+    record CompressionEstimate(CompressionProfile profile, long bytes, long milliseconds, boolean lossy) {
+        CompressionEstimate(CompressionProfile profile, long bytes, long milliseconds) {
+            this(profile, bytes, milliseconds, false);
+        }
+    }
+
+    private record Quality(int h264, int vp9, int mpeg4, int stereoKbps) {}
+
+    private static Quality quality(CompressionProfile profile) {
+        return switch (profile) {
+            case LOW -> new Quality(19, 23, 3, 144);
+            case NORMAL -> new Quality(23, 29, 5, 104);
+            case HIGH -> new Quality(27, 35, 7, 76);
+            case EXP -> throw new IllegalArgumentException("Profil réservé aux anciennes tâches.");
+        };
+    }
+
+    List<CompressionEstimate> estimateQuality(Source source, File folder, java.util.function.IntConsumer progress)
+            throws Exception {
+        long originalSize = Files.size(source.file.toPath());
+        int windows = source.duration < 6_000 ? 1 : 3;
+        long duration = windows == 1 ? Math.min(source.duration, 2_500) : 900;
+        long sampledDuration = duration * windows;
+        double scale = source.duration / (double) Math.max(1, sampledDuration);
+        JSONObject details = metadata(source.file);
+        ArrayList<CompressionEstimate> estimates = new ArrayList<>();
+        List<CompressionProfile> profiles = List.of(CompressionProfile.LOW, CompressionProfile.NORMAL, CompressionProfile.HIGH);
+        File sample = new File(folder, "estimate-quality" + source.extension.toLowerCase(Locale.ROOT));
+        for (CompressionProfile profile : profiles) {
+            long bytes = 0, nanos = 0;
+            for (int i = 0; i < windows; i++) {
+                long before = System.nanoTime();
+                try {
+                    encodeQuality(source, details, sample, profile, sampleStart(source, duration, windows, i), duration, null);
+                    nanos += System.nanoTime() - before;
+                    bytes += Files.size(sample.toPath());
+                    if (bytes == 0) throw new IOException("Extrait de compression vide.");
+                } catch (IOException error) {
+                    checkCancelled();
+                    throw new IOException("Le moteur ne peut pas mesurer ce profil pour le format ou les pistes de cette vidéo. "
+                            + error.getMessage(), error);
+                } finally {
+                    Files.deleteIfExists(sample.toPath());
+                }
+                progress.accept(100 * (profile.ordinal() * windows + i + 1) / (profiles.size() * windows));
+            }
+            long size = Math.min(originalSize, Math.max(1, Math.round(bytes * scale)));
+            // Decoding the candidate for verification adds a shorter pass after encoding.
+            long time = Math.max(1_000, Math.round(nanos * scale * 1.15 / 1_000_000));
+            estimates.add(new CompressionEstimate(profile, size, time, true));
+        }
+        return estimates;
+    }
+
+    Compression compressQuality(Source source, File folder, CompressionProfile profile,
+                                java.util.function.IntConsumer progress) throws Exception {
+        long originalSize = Files.size(source.file.toPath());
+        File candidate = new File(folder, "compressed" + source.extension.toLowerCase(Locale.ROOT));
+        boolean keep = false;
+        try {
+            JSONObject input = metadata(source.file);
+            progress.accept(0);
+            encodeQuality(source, input, candidate, profile, 0, 0,
+                    milliseconds -> progress.accept(processPercent(milliseconds, source.duration, 0, 88)));
+            long size = Files.size(candidate.toPath());
+            if (size >= originalSize) {
+                progress.accept(100);
+                return new Compression(source.file, originalSize, originalSize);
+            }
+            Source result = probe(candidate, candidate.getName());
+            verifyQualityTracks(source, result, input);
+            ArrayList<String> decode = ffmpeg();
+            decode.addAll(List.of("-progress", "pipe:1", "-threads", "2", "-noautorotate"));
+            addInput(decode, candidate);
+            decode.addAll(List.of("-map", "0:" + result.video.index, "-map", "0:a?", "-c:v", "rawvideo",
+                    "-threads:v", "1", "-c:a", "pcm_s16le", "-f", "null", "-"));
+            runWithProgress(decode, milliseconds -> progress.accept(processPercent(milliseconds, result.duration, 88, 11)));
+            progress.accept(100);
+            keep = true;
+            return new Compression(candidate, originalSize, size);
+        } finally {
+            if (!keep) Files.deleteIfExists(candidate.toPath());
+        }
+    }
+
+    private void verifyQualityTracks(Source source, Source result, JSONObject input) throws Exception {
+        JSONArray before = input.getJSONArray("streams");
+        JSONArray after = metadata(result.file).getJSONArray("streams");
+        JSONObject originalVideo = before.getJSONObject(source.video.index);
+        JSONObject resultVideo = after.getJSONObject(result.video.index);
+        if (result.audio.size() != source.audio.size()
+                || originalVideo.getInt("width") != resultVideo.getInt("width")
+                || originalVideo.getInt("height") != resultVideo.getInt("height")
+                || Math.abs(result.duration - source.duration) > 250) {
+            throw new IOException("Le résultat compressé ne conserve pas la durée, la résolution ou les pistes attendues.");
+        }
+        for (int i = 0; i < source.audio.size(); i++) {
+            if (before.getJSONObject(source.audio.get(i).index).optInt("channels")
+                    != after.getJSONObject(result.audio.get(i).index).optInt("channels")) {
+                throw new IOException("Le résultat compressé ne conserve pas les canaux audio.");
+            }
+        }
+    }
+
+    private void encodeQuality(Source source, JSONObject input, File output, CompressionProfile profile,
+                               long start, long duration, java.util.function.LongConsumer progress) throws Exception {
+        Quality quality = quality(profile);
+        String video = ":" + source.video.index;
+        String format = source.format();
+        ArrayList<String> args = ffmpeg();
+        args.addAll(List.of("-progress", "pipe:1", "-noautorotate", "-threads", "2"));
+        if (start > 0) args.addAll(List.of("-ss", seconds(start * 1000)));
+        addInput(args, source.file);
+        if (duration > 0) args.addAll(List.of("-t", seconds(duration * 1000)));
+        args.addAll(List.of("-map", "0", "-map_metadata", "0", "-map_chapters", duration > 0 ? "-1" : "0",
+                "-c", "copy", "-pix_fmt" + video, "+" + source.video.pixelFormat, "-threads" + video, "3",
+                "-fps_mode" + video, "passthrough"));
+        if ("webm".equals(format)) {
+            args.addAll(List.of("-c" + video, "libvpx-vp9", "-crf" + video, Integer.toString(quality.vp9),
+                    "-b" + video, "0", "-deadline" + video, "good", "-cpu-used" + video, "4"));
+        } else if ("avi".equals(format) && "yuv420p".equals(source.video.pixelFormat)) {
+            args.addAll(List.of("-c" + video, "mpeg4", "-q" + video, Integer.toString(quality.mpeg4)));
+        } else {
+            args.addAll(List.of("-c" + video, "libx264", "-crf" + video, Integer.toString(quality.h264),
+                    "-preset" + video, "fast"));
+            if (!"avi".equals(format)) args.addAll(List.of("-enc_time_base" + video, "1:1000000"));
+        }
+        JSONArray streams = input.getJSONArray("streams");
+        for (int i = 0; i < source.audio.size(); i++) {
+            Track track = source.audio.get(i);
+            JSONObject audio = streams.getJSONObject(track.index);
+            int channels = Math.max(1, audio.optInt("channels", 2));
+            int kbps = channels == 1 ? quality.stereoKbps * 2 / 3 : quality.stereoKbps + 28 * (channels - 2);
+            long previous = audio.optLong("bit_rate", 0) / 1000;
+            if (previous > 0) kbps = (int) Math.min(kbps, Math.max(24, previous));
+            args.addAll(List.of("-c:" + track.index, "webm".equals(format) ? "libopus" : "aac",
+                    "-b:" + track.index, kbps + "k"));
+        }
+        args.addAll(List.of("-f", format, output.getAbsolutePath()));
+        runWithProgress(args, progress);
+    }
+
 
     List<CompressionEstimate> estimateCompression(Source input, File folder) throws Exception {
+        return estimateCompression(input, folder, percent -> {});
+    }
+
+    List<CompressionEstimate> estimateCompression(Source input, File folder, java.util.function.IntConsumer progress)
+            throws Exception {
         long originalSize = Files.size(input.file.toPath());
         int windows = input.duration < 6_000 ? 1 : 3;
         long duration = windows == 1 ? Math.min(input.duration, 2_500) : 850;
@@ -638,6 +786,7 @@ final class VideoEngine {
         boolean canEncode = singleVideoTrack(input);
         ArrayList<CompressionEstimate> estimates = new ArrayList<>();
         long remuxBytes = estimateRemuxSize(input, originalSize);
+        progress.accept(10);
         long remuxNanos = 0;
         long verifyNanos = 0;
         for (int i = 0; i < windows; i++) {
@@ -656,6 +805,7 @@ final class VideoEngine {
             } finally {
                 Files.deleteIfExists(sample.toPath());
             }
+            progress.accept(10 + 10 * (i + 1) / windows);
         }
         for (CompressionProfile profile : CompressionProfile.values()) {
             long bytes = remuxBytes;
@@ -677,6 +827,7 @@ final class VideoEngine {
                         encodeNanos += System.nanoTime() - before;
                         Files.deleteIfExists(sample.toPath());
                     }
+                    progress.accept(20 + 20 * profile.ordinal() + 20 * (i + 1) / windows);
                     if (!usable) break;
                 }
                 if (usable) bytes = Math.min(bytes,
@@ -688,6 +839,7 @@ final class VideoEngine {
             long time = Math.max(1_000, Math.round((remuxNanos + encodeNanos
                     + verifyNanos * (usable ? 3 : 2)) * scale / 1_000_000));
             estimates.add(new CompressionEstimate(profile, size, time));
+            progress.accept(20 + 20 * (profile.ordinal() + 1));
         }
         return estimates;
     }

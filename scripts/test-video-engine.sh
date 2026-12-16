@@ -94,3 +94,34 @@ if [[ -n "${SEGMENTER_JSON_JAR:-}" ]]; then
   printf '%s\n' 'données invalides' > "$work/corrupt.mp4"
   java -cp "$work:$json" io.github.hhaouala.videosegmenter.CompressionTest "$work"
 fi
+
+if [[ -n "${SEGMENTER_JSON_JAR:-}" ]]; then
+  python3 - "$work" <<'PY3'
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+work = Path(sys.argv[1])
+def decoded_frames(path):
+    return int(subprocess.check_output(
+        ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+         "stream=nb_read_frames", "-of", "csv=p=0", path], text=True,
+    ))
+
+for ext in (".avi", ".mp4", ".webm"):
+    before = work / ("large" + ext)
+    count = decoded_frames(before)
+    for profile in ("LOW", "NORMAL", "HIGH"):
+        after = work / (profile + ext)
+        assert decoded_frames(after) == count, (ext, profile)
+        log = subprocess.check_output(
+            ["ffmpeg", "-v", "info", "-i", before, "-i", after,
+             "-lavfi", "[0:v]settb=1/25,setpts=N[a];[1:v]settb=1/25,setpts=N[b];[a][b]psnr",
+             "-an", "-f", "null", "-"], stderr=subprocess.STDOUT, text=True,
+        )
+        psnr = float(re.findall(r"average:([0-9.]+)", log)[-1])
+        assert psnr >= 30, (ext, profile, psnr)
+        print(f"{ext} {profile} : PSNR {psnr:.1f} dB sur le test synthétique")
+PY3
+fi

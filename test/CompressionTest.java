@@ -28,6 +28,30 @@ public final class CompressionTest {
                         estimate.bytes(), estimate.milliseconds());
             }
         }
+        for (String extension : List.of(".avi", ".mp4", ".webm")) {
+            File input = new File(folder, "large" + extension);
+            var original = engine.probe(input, input.getName());
+            File workspace = Files.createTempDirectory(folder.toPath(), "quality").toFile();
+            var estimates = engine.estimateQuality(original, workspace, percent -> {});
+            if (estimates.size() != 3) throw new AssertionError(estimates);
+            long previous = input.length();
+            for (var estimate : estimates) {
+                if (!estimate.lossy() || estimate.bytes() <= 0 || estimate.milliseconds() <= 0) {
+                    throw new AssertionError(estimate);
+                }
+                var result = engine.compressQuality(original, workspace, estimate.profile(), percent -> {});
+                if (result.resultBytes() >= previous) throw new AssertionError(extension + " " + estimate + " " + result);
+                var output = engine.probe(result.file(), result.file().getName());
+                if (output.audio().size() != original.audio().size() || !output.extension().equals(extension)) {
+                    throw new AssertionError(output);
+                }
+                System.out.printf("%s %s avec perte : %d octets (estimé %d), %s / %s%n",
+                        extension, estimate.profile().label(true), result.resultBytes(), estimate.bytes(),
+                        output.video().codec(), output.audio().get(0).codec());
+                previous = result.resultBytes();
+                Files.move(result.file().toPath(), new File(folder, estimate.profile().name() + extension).toPath());
+            }
+        }
         String batch = SegmentExports.newBatch();
         if (!batch.equals(SegmentExports.batchInPath("primary:" + SegmentExports.ROOT + batch + "/001-video.mp4"))
                 || !batch.equals(SegmentExports.batchInPath(SegmentExports.ROOT + batch + "/"))

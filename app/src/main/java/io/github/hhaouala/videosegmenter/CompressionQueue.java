@@ -33,16 +33,18 @@ final class CompressionQueue {
     record View(String id, String name, File original, VideoEngine.CompressionProfile profile,
                 State state, int percent, long estimateBytes, long estimateMillis,
                 File result, long resultBytes, boolean saved, String error,
-                boolean isMerge, List<MergeSource> mergeSources, Uri exportUri, String exportDigest) {}
+                boolean isMerge, List<MergeSource> mergeSources, Uri exportUri, String exportDigest, String operationId, boolean exportOnly, boolean lossy) {
+        String profileLabel() { return profile.label(lossy); }
+    }
 
     private static final class Job {
-        String id, name, error = "";
+        String id, name, error = "", operationId = "";
         File original, result;
         VideoEngine.CompressionProfile profile;
         State state = State.QUEUED;
         int percent;
         long estimateBytes, estimateMillis, resultBytes;
-        boolean saved, merge;
+        boolean saved, merge, exportOnly, lossy;
         List<MergeSource> mergeSources = List.of();
         Uri exportUri;
         String exportDigest = "";
@@ -52,7 +54,7 @@ final class CompressionQueue {
 
         View view() {
             return new View(id, name, original, profile, state, percent, estimateBytes, estimateMillis,
-                    result, resultBytes, saved, error, merge, mergeSources, exportUri, exportDigest);
+                    result, resultBytes, saved, error, merge, mergeSources, exportUri, exportDigest, operationId, exportOnly, lossy);
         }
     }
 
@@ -61,6 +63,7 @@ final class CompressionQueue {
     private final ContentResolver resolver;
     private final SharedPreferences preferences;
     private final LinkedHashMap<String, Job> jobs = new LinkedHashMap<>();
+    private final LinkedHashMap<String, List<Uri>> operationSources = new LinkedHashMap<>();
     private final ExecutorService workers = Executors.newCachedThreadPool();
 
     static synchronized CompressionQueue get(Context context) {
@@ -74,6 +77,14 @@ final class CompressionQueue {
         resolver = context.getContentResolver();
         preferences = context.getSharedPreferences("compression-queue", Context.MODE_PRIVATE);
         try {
+            JSONObject holds = new JSONObject(preferences.getString("operationSources", "{}"));
+            for (var keys = holds.keys(); keys.hasNext();) {
+                String id = keys.next();
+                JSONArray refs = holds.getJSONArray(id);
+                var uris = new ArrayList<Uri>();
+                for (int i = 0; i < refs.length(); i++) uris.add(Uri.parse(refs.getString(i)));
+                operationSources.put(id, List.copyOf(uris));
+            }
             JSONArray data = new JSONArray(preferences.getString("jobs", "[]"));
             for (int i = 0; i < data.length(); i++) restore(data.getJSONObject(i));
             persist();
@@ -88,6 +99,9 @@ final class CompressionQueue {
         Job job = new Job();
         job.id = data.getString("id");
         job.name = data.getString("name");
+        job.operationId = data.optString("operationId");
+        job.exportOnly = data.optBoolean("exportOnly");
+        job.lossy = data.optBoolean("lossy");
         job.original = new File(data.getString("original"));
         job.profile = VideoEngine.CompressionProfile.valueOf(data.getString("profile"));
         job.state = State.valueOf(data.getString("state"));
@@ -131,14 +145,20 @@ final class CompressionQueue {
 
     private void persist(boolean synchronous) {
         JSONArray data = new JSONArray();
+        JSONObject holds = new JSONObject();
         try {
+            for (var entry : operationSources.entrySet()) {
+                JSONArray refs = new JSONArray();
+                for (Uri uri : entry.getValue()) refs.put(uri.toString());
+                holds.put(entry.getKey(), refs);
+            }
             for (Job job : jobs.values()) {
                 JSONArray sources = new JSONArray();
                 for (MergeSource source : job.mergeSources) {
                     sources.put(new JSONObject().put("uri", source.uri.toString()).put("digest", source.digest));
                 }
                 data.put(new JSONObject().put("id", job.id).put("name", job.name)
-                        .put("original", job.original.getAbsolutePath()).put("profile", job.profile.name())
+                        .put("original", job.original.getAbsolutePath()).put("profile", job.profile.name()).put("operationId", job.operationId).put("exportOnly", job.exportOnly).put("lossy", job.lossy)
                         .put("state", job.state.name()).put("percent", job.percent)
                         .put("estimateBytes", job.estimateBytes).put("estimateMillis", job.estimateMillis)
                         .put("result", job.result == null ? "" : job.result.getAbsolutePath())
@@ -149,29 +169,58 @@ final class CompressionQueue {
         } catch (JSONException error) {
             throw new IllegalStateException(error);
         }
-        SharedPreferences.Editor editor = preferences.edit().putString("jobs", data.toString());
+        SharedPreferences.Editor editor = preferences.edit().putString("jobs", data.toString())
+                .putString("operationSources", holds.toString());
         if (!synchronous) editor.apply();
         else if (!editor.commit()) throw new IllegalStateException("Impossible de mémoriser la destination de la fusion.");
     }
 
     synchronized String add(VideoEngine.Source source, VideoEngine.CompressionEstimate estimate) {
-        return add(source, estimate, List.of());
+        return addOperation("", source.name(), source.file(), estimate, List.of());
     }
 
-    synchronized String add(VideoEngine.Source source, VideoEngine.CompressionEstimate estimate, List<MergeSource> sources) {
+    synchronized String addOperation(String operationId, String name, File original,
+                                     VideoEngine.CompressionEstimate estimate, List<MergeSource> sources) {
+        if (!operationId.isEmpty()) {
+            for (Job existing : jobs.values()) if (existing.operationId.equals(operationId)) return existing.id;
+        }
         Job job = new Job();
         job.id = UUID.randomUUID().toString();
-        job.original = source.file();
-        job.name = source.name();
-        job.profile = estimate.profile();
-        job.estimateBytes = estimate.bytes();
-        job.estimateMillis = estimate.milliseconds();
+        job.original = original;
+        job.name = name;
+        job.operationId = operationId;
+        job.exportOnly = estimate == null;
+        job.lossy = !job.exportOnly && estimate.lossy();
+        job.profile = job.exportOnly ? VideoEngine.CompressionProfile.NORMAL : estimate.profile();
+        job.estimateBytes = job.exportOnly ? original.length() : estimate.bytes();
+        job.estimateMillis = job.exportOnly ? 0 : estimate.milliseconds();
         job.mergeSources = List.copyOf(sources);
         job.merge = !sources.isEmpty();
-        for (MergeSource ref : sources) retainSource(ref.uri);
+        if (operationId.isEmpty()) for (MergeSource ref : sources) retainSource(ref.uri);
         jobs.put(job.id, job);
         persist();
         return job.id;
+    }
+
+    void retainOperation(String id, List<Uri> uris) {
+        synchronized (this) {
+            if (operationSources.containsKey(id)) return;
+        }
+        for (Uri uri : uris) retainSource(uri);
+        synchronized (this) {
+            operationSources.put(id, List.copyOf(uris));
+            persist();
+        }
+    }
+
+    void releaseOperation(String id) {
+        List<Uri> uris;
+        synchronized (this) {
+            uris = operationSources.remove(id);
+            if (uris == null) return;
+            persist();
+        }
+        for (Uri uri : uris) releaseSource(uri);
     }
 
     private void retainSource(Uri uri) {
@@ -186,7 +235,10 @@ final class CompressionQueue {
     }
 
     private void releaseSource(Uri uri) {
-        if (jobs.values().stream().flatMap(job -> job.mergeSources.stream()).anyMatch(ref -> ref.uri.equals(uri))) return;
+        synchronized (this) {
+            if (operationSources.values().stream().anyMatch(uris -> uris.contains(uri))
+                    || jobs.values().stream().flatMap(job -> job.mergeSources.stream()).anyMatch(ref -> ref.uri.equals(uri))) return;
+        }
         for (android.content.UriPermission permission : resolver.getPersistedUriPermissions()) {
             if (!permission.getUri().equals(uri)) continue;
             int mode = (permission.isReadPermission() ? Intent.FLAG_GRANT_READ_URI_PERMISSION : 0)
@@ -241,10 +293,13 @@ final class CompressionQueue {
         if (job == null || job.engine != null) return false;
         if (job.state != State.COMPLETE && job.state != State.CANCELLED && job.state != State.FAILED) return false;
         if (job.state != State.COMPLETE) discardPending(job);
-        MainActivity.deleteTree(job.original.getParentFile());
+        if (job.operationId.isEmpty()) MainActivity.deleteTree(job.original.getParentFile());
+        else MainActivity.deleteTree(new File(job.original.getParentFile(), "output"));
         jobs.remove(id);
         persist();
-        for (MergeSource ref : job.mergeSources) releaseSource(ref.uri);
+        if (job.operationId.isEmpty()) {
+            for (MergeSource ref : job.mergeSources) releaseSource(ref.uri);
+        }
         return true;
     }
 
@@ -283,7 +338,7 @@ final class CompressionQueue {
         return running;
     }
 
-    private static void signal(long pid, boolean pause) {
+    static void signal(long pid, boolean pause) {
         try {
             Os.kill(Math.toIntExact(pid), pause ? OsConstants.SIGSTOP : OsConstants.SIGCONT);
         } catch (ErrnoException error) {
@@ -295,13 +350,23 @@ final class CompressionQueue {
         VideoEngine engine = job.engine;
         File outputFolder = new File(job.original.getParentFile(), "output");
         try {
-            if (job.result == null || !job.result.isFile()) {
+            if (job.exportOnly) {
+                synchronized (this) {
+                    engine.checkCancelled();
+                    job.result = job.original;
+                    job.resultBytes = job.original.length();
+                    job.percent = 95;
+                }
+            } else if (job.result == null || !job.result.isFile()) {
                 MainActivity.deleteTree(outputFolder);
                 java.nio.file.Files.createDirectories(outputFolder.toPath());
                 VideoEngine.Source source = engine.probe(job.original, job.name);
-                VideoEngine.Compression output = engine.compressLosslessly(source, outputFolder, job.profile, percent -> {
+                java.util.function.IntConsumer progress = percent -> {
                     synchronized (this) { job.percent = Math.max(job.percent, job.isMerge() ? percent * 95 / 100 : percent); }
-                });
+                };
+                VideoEngine.Compression output = job.lossy
+                        ? engine.compressQuality(source, outputFolder, job.profile, progress)
+                        : engine.compressLosslessly(source, outputFolder, job.profile, progress);
                 synchronized (this) {
                     engine.checkCancelled();
                     job.result = output.file();

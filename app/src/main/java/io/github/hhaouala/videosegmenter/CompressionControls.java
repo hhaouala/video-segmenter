@@ -25,8 +25,8 @@ final class CompressionControls {
         return minutes / 60 + " h " + minutes % 60 + " min";
     }
 
-    private static String description(VideoEngine.CompressionProfile profile, MainActivity host, long bytes, long time) {
-        return profile.label + " · ≈ " + size(host, bytes) + " · ≈ " + duration(time);
+    static String description(String profile, MainActivity host, long bytes, long time) {
+        return profile + " · ≈ " + size(host, bytes) + " · ≈ " + duration(time);
     }
 
     static void showError(MainActivity host, String message) {
@@ -42,6 +42,7 @@ final class CompressionControls {
             CompressionService.start(host);
         } catch (android.app.ForegroundServiceStartNotAllowedException error) {
             queue.suspend();
+            MergeOperations.get(host).suspend();
             showError(host, "Android a bloqué le démarrage du traitement. Réessayez depuis la liste des tâches.");
             return;
         }
@@ -69,7 +70,7 @@ final class CompressionControls {
                 RadioButton option = new RadioButton(host);
                 option.setId(android.view.View.generateViewId());
                 option.setTextColor(TEXT);
-                option.setText(description(estimate.profile(), host, estimate.bytes(), estimate.milliseconds()));
+                option.setText(description(estimate.profile().label(estimate.lossy()), host, estimate.bytes(), estimate.milliseconds()));
                 option.setMinHeight(host.dp(44));
                 addView(option, host.full());
                 if (estimate.profile() == VideoEngine.CompressionProfile.NORMAL) check(option.getId());
@@ -92,7 +93,6 @@ final class CompressionControls {
         private final Consumer<String> closePreview;
         private final LinkedHashMap<String, TextView> progressLabels = new LinkedHashMap<>();
         private List<CompressionQueue.View> renderedJobs = List.of();
-        private String showOnCompletion;
 
         Tasks(MainActivity host, CompressionQueue queue, boolean merges, Consumer<CompressionQueue.View> inspect,
               Consumer<String> closePreview) {
@@ -123,10 +123,8 @@ final class CompressionControls {
             super.onDetachedFromWindow();
         }
 
-        void showOnCompletion(String id) { showOnCompletion = id; }
-
         void syncJobs() {
-            List<CompressionQueue.View> jobs = queue.list().stream().filter(job -> job.isMerge() == merges).toList();
+            List<CompressionQueue.View> jobs = queue.list().stream().filter(job -> job.isMerge() == merges && job.operationId().isEmpty()).toList();
             if (!sameRows(jobs, renderedJobs)) {
                 removeAllViews();
                 progressLabels.clear();
@@ -137,13 +135,6 @@ final class CompressionControls {
                 if (label != null) label.setText(jobStatus(job));
             }
             renderedJobs = jobs;
-            if (showOnCompletion == null) return;
-            for (CompressionQueue.View job : jobs) {
-                if (!job.id().equals(showOnCompletion) || job.state() != CompressionQueue.State.COMPLETE) continue;
-                showOnCompletion = null;
-                if (host.hasWindowFocus()) inspect.accept(job);
-                break;
-            }
         }
 
         private static boolean sameRows(List<CompressionQueue.View> current, List<CompressionQueue.View> previous) {
@@ -162,8 +153,8 @@ final class CompressionControls {
                         + " · " + job.percent() + " %";
                 case PAUSED -> "En pause · " + job.percent() + " %" + (job.error().isEmpty() ? "" : "\n" + job.error());
                 case COMPLETE -> job.resultBytes() < job.original().length()
-                        ? size(host, job.resultBytes()) + " · Images, son et horodatages vérifiés" + (job.saved() ? " · Enregistrée" : "")
-                        : size(host, job.resultBytes()) + " · Aucun gain sans perte" + (job.saved() ? " · Enregistrée" : "");
+                        ? size(host, job.resultBytes()) + (job.lossy() ? " · Vidéo et son contrôlés" : " · Images, son et horodatages vérifiés") + (job.saved() ? " · Enregistrée" : "")
+                        : size(host, job.resultBytes()) + " · Aucun gain · Original conservé" + (job.saved() ? " · Enregistrée" : "");
                 case FAILED -> "Traitement interrompu";
                 case CANCELLED -> "Annulée";
             };
@@ -172,7 +163,7 @@ final class CompressionControls {
         private void addTask(CompressionQueue.View job) {
             LinearLayout card = host.panel();
             card.addView(host.label(job.name(), 15, TEXT, true), host.full());
-            card.addView(host.label(description(job.profile(), host, job.estimateBytes(), job.estimateMillis()), 13, MUTED, false), host.full());
+            card.addView(host.label(description(job.profileLabel(), host, job.estimateBytes(), job.estimateMillis()), 13, MUTED, false), host.full());
             TextView state = host.label("", 13, TEXT, false);
             progressLabels.put(job.id(), state);
             card.addView(state, host.full());

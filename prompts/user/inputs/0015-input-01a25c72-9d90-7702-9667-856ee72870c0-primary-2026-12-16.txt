@@ -1,0 +1,1 @@
+question rapide : est ce  normal que les profils de compression n'apportent aucune réduction de taille de fichier en conservant la qualité d'image ?<image name=[Image #1] path="[CHEMIN PRIVÉ DE LA PIÈCE JOINTE MASQUÉ]"></image>

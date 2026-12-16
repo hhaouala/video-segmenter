@@ -4,11 +4,8 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ContentResolver;
 import android.content.Intent;
-import android.database.Cursor;
 import android.net.Uri;
-import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
-import android.provider.MediaStore;
 import android.text.format.DateFormat;
 import android.view.View;
 import android.widget.Button;
@@ -19,18 +16,10 @@ import android.widget.TextView;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.file.Files;
-import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorCompletionService;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 
@@ -41,65 +30,78 @@ final class MergePanel extends ScrollView {
     private static final int AMBER = 0xffffb84f;
 
     static { System.loadLibrary("storagedate"); }
-    private static native long storageCreationTime(int fd);
+    static native long storageCreationTime(int fd);
 
-    private record Item(Uri uri, String name, long time, String dateLabel, String batch) {}
-    private record Prepared(File folder, MergePlanner.Plan plan, List<CompressionQueue.MergeSource> sources) {}
-    private record Draft(VideoEngine.Source source, List<VideoEngine.CompressionEstimate> estimates,
-                         List<CompressionQueue.MergeSource> sources) {}
     private record Result(CompressionQueue.View job, long duration) {}
     private record Deletion(int count, List<CompressionQueue.MergeSource> remaining) {}
+    private record Card(TextView title, TextView state) {}
+    private record DetailLayout(MergeOperations.Phase phase, MergeOperations.State state, String name,
+                                List<MergeProcessing.Segment> segments, String conversion,
+                                CompressionQueue.State compression, boolean expanded) {}
 
     private final MainActivity host;
     private final VideoEngine engine;
     private final ContentResolver resolver;
-    private final LinearLayout list, review, player, compression;
+    private final PanelWorker reviewWorker;
+    private final MergeProcessing reviewProcessing;
+    private final LinearLayout home, cardsContainer, detail, operationBody, review, player;
+    private final TextView emptyOperations, homeStatus;
+    private final MergeOperations operations;
     private final CompressionQueue queue;
-    private final CompressionControls.Profiles profiles;
-    private final CompressionControls.Tasks tasks;
+    private final LinkedHashMap<String, Card> cards = new LinkedHashMap<>();
+    private TextView fusionState, compressionState;
+    private android.widget.ProgressBar fusionProgress, compressionProgress;
+    private String operationId;
+    private long reviewGeneration;
+    private boolean expanded;
+    private DetailLayout layout;
     private final PreviewView preview;
     private final SeekBar seek;
-    private final TextView status, time, estimateSummary, comparison;
-    private final Button merge, play, fullscreen, confirm, delete, original, compressed;
-    private List<Item> items = List.of();
+    private final TextView status, time, comparison;
+    private final Button play, fullscreen, confirm, delete, original, compressed;
     private List<CompressionQueue.MergeSource> deletable = List.of();
     private Result result;
-    private Draft draft;
     private Dialog fullscreenDialog;
-    private Prepared pendingPreparation;
     private boolean played, confirmed, triedProxy, showingOriginal;
 
-    MergePanel(MainActivity host, VideoEngine engine) {
+    MergePanel(MainActivity host) {
         super(host);
         this.host = host;
-        this.engine = engine;
+        reviewWorker = new PanelWorker(host);
+        engine = reviewWorker.engine;
+        reviewProcessing = new MergeProcessing(host, engine);
         resolver = host.getContentResolver();
         queue = CompressionQueue.get(host);
+        operations = MergeOperations.get(host);
         LinearLayout content = host.column();
         content.setPadding(host.dp(12), host.dp(8), host.dp(12), host.dp(20));
         addView(content, new LayoutParams(-1, -2));
 
+        home = host.column();
         LinearLayout selection = host.panel();
-        selection.addView(host.button("Choisir des vidéos", false, this::pick));
-        list = host.column();
-        selection.addView(list, host.full());
-        merge = host.button("Fusionner", true, this::merge);
-        selection.addView(merge, host.full());
-        content.addView(selection, host.full());
+        selection.addView(host.button("Nouvelle fusion", true, this::pick), host.full());
+        selection.addView(host.label("Choisissez au moins deux vidéos.", 13, MUTED, false), host.full());
+        homeStatus = host.label("", 13, MUTED, false);
+        selection.addView(homeStatus, host.full());
+        home.addView(selection, host.full());
+        home.addView(host.label("Opérations", 18, TEXT, true), host.full());
+        emptyOperations = host.label("Les fusions apparaissent ici après sélection.", 13, MUTED, false);
+        home.addView(emptyOperations, host.full());
+        cardsContainer = host.column();
+        home.addView(cardsContainer, host.full());
+        home.addView(new CompressionControls.Tasks(host, queue, true, this::inspect, id -> {
+            if (result != null && id.equals(result.job.id())) clearResult();
+        }), host.full());
+        content.addView(home, host.full());
+
+        detail = host.column();
+        detail.setVisibility(GONE);
+        detail.addView(host.button("Retour aux opérations", false, this::backToOperations), host.full());
+        operationBody = host.column();
+        detail.addView(operationBody, host.full());
+        content.addView(detail, host.full());
         status = host.label("", 13, MUTED, false);
         content.addView(status, host.full());
-
-        compression = host.panel();
-        estimateSummary = host.label("", 13, MUTED, false);
-        compression.addView(estimateSummary, host.full());
-        profiles = new CompressionControls.Profiles(host);
-        compression.addView(profiles, host.full());
-        compression.addView(host.button("Lancer la compression", true, this::compress), host.full());
-        content.addView(compression, host.full());
-        tasks = new CompressionControls.Tasks(host, queue, true, this::inspect, id -> {
-            if (result != null && id.equals(result.job.id())) clearResult();
-        });
-        content.addView(tasks, host.full());
 
         review = host.panel();
         review.addView(host.label("Aperçu de la fusion", 16, TEXT, false));
@@ -167,133 +169,345 @@ final class MergePanel extends ScrollView {
             }
         }
         if (data.getData() != null) uris.add(data.getData());
-        host.startJob("Lecture des dates du stockage…", () -> {
-            ArrayList<Item> selected = new ArrayList<>();
-            for (Uri uri : uris) selected.add(readItem(uri));
-            java.util.Map<String, Long> batchTimes = new java.util.HashMap<>();
-            for (Item item : selected) {
-                if (!item.batch.isEmpty()) batchTimes.merge(item.batch, storageTime(item), Math::min);
-            }
-            selected.sort(Comparator.comparingLong((Item item) -> batchTimes.getOrDefault(item.batch, storageTime(item)))
-                    .thenComparing(Item::batch)
-                    .thenComparingLong(item -> item.batch.isEmpty() ? Long.MAX_VALUE : SegmentExports.number(item.name))
-                    .thenComparing(Item::name, String.CASE_INSENSITIVE_ORDER).thenComparing(item -> item.uri.toString()));
-            return selected;
-        }, selected -> {
-            discardDraft();
-            clearResult();
-            items = selected;
-            status.setText("");
-            list.removeAllViews();
-            for (int i = 0; i < selected.size(); i++) {
-                Item item = selected.get(i);
-                list.addView(host.label((i + 1) + ". " + item.name, 14, TEXT, false));
-                String date = item.time > 0 ? DateFormat.getDateFormat(host).format(new Date(item.time)) + " "
-                        + DateFormat.getTimeFormat(host).format(new Date(item.time)) : "";
-                TextView subtitle = host.label(item.dateLabel + (date.isEmpty() ? "" : " · " + date), 12, MUTED, false);
-                subtitle.setPadding(0, 0, 0, host.dp(10));
-                list.addView(subtitle);
-            }
-            if (selected.size() < 2) status.setText("Sélectionnez au moins deux vidéos.");
-            refresh();
-        });
+        if (uris.size() < 2) {
+            homeStatus.setText("Sélectionnez au moins deux vidéos.");
+            return;
+        }
+        operations.add(List.copyOf(uris));
+        homeStatus.setText("");
+        sync();
+        CompressionControls.startService(host, queue);
     }
 
-    private static long storageTime(Item item) { return item.time > 0 ? item.time : Long.MAX_VALUE; }
+    private static String count(int segments) { return segments + (segments == 1 ? " segment" : " segments"); }
 
-    private Item readItem(Uri uri) throws Exception {
-        String name;
-        long modified;
-        try (Cursor metadata = resolver.query(uri, new String[]{
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_LAST_MODIFIED},
-                null, null, null)) {
-            if (metadata == null || !metadata.moveToFirst() || metadata.isNull(0)) {
-                throw new IOException("Un fichier sélectionné est indisponible.");
-            }
-            name = metadata.getString(0).replace('/', '_').replace('\\', '_');
-            modified = metadata.isNull(1) ? 0 : metadata.getLong(1);
+    private final Runnable updates = new Runnable() {
+        @Override public void run() {
+            if (!isAttachedToWindow()) return;
+            if (isShown()) sync();
+            postDelayed(this, 650);
         }
-        VideoEngine.extension(name);
-        long dateAdded = 0;
-        String batch = DocumentsContract.isDocumentUri(host, uri)
-                ? SegmentExports.batchInPath(DocumentsContract.getDocumentId(uri)) : "";
-        try {
-            Uri media = MediaStore.AUTHORITY.equals(uri.getAuthority()) ? uri : MediaStore.getMediaUri(host, uri);
-            if (media != null) {
-                try (Cursor index = resolver.query(media, new String[]{MediaStore.MediaColumns.DATE_ADDED,
-                        MediaStore.MediaColumns.RELATIVE_PATH}, null, null, null)) {
-                    if (index != null && index.moveToFirst()) {
-                        dateAdded = index.getLong(0) * 1000;
-                        if (batch.isEmpty()) batch = SegmentExports.batchInPath(index.getString(1));
-                    }
+    };
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        post(updates);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(updates);
+        super.onDetachedFromWindow();
+    }
+
+    boolean backToOperations() {
+        if (operationId == null && result == null) return false;
+        operationId = null;
+        layout = null;
+        expanded = false;
+        clearResult();
+        home.setVisibility(VISIBLE);
+        detail.setVisibility(GONE);
+        post(() -> scrollTo(0, 0));
+        sync();
+        return true;
+    }
+
+    private void showOperation(String id) {
+        clearResult();
+        operationId = id;
+        layout = null;
+        expanded = false;
+        home.setVisibility(GONE);
+        detail.setVisibility(VISIBLE);
+        post(() -> scrollTo(0, 0));
+        sync();
+    }
+
+    private void sync() {
+        List<MergeOperations.View> views = operations.list();
+        var linked = new java.util.HashMap<String, CompressionQueue.View>();
+        for (CompressionQueue.View job : queue.list()) {
+            if (!job.operationId().isEmpty()) linked.put(job.operationId(), job);
+        }
+
+        if (operationId == null) {
+            if (!cards.keySet().equals(views.stream().map(MergeOperations.View::id).collect(java.util.stream.Collectors.toSet()))) {
+                cards.clear();
+                cardsContainer.removeAllViews();
+                for (int i = views.size() - 1; i >= 0; i--) {
+                    MergeOperations.View operation = views.get(i);
+                    LinearLayout card = host.panel();
+                    TextView title = host.label("", 16, TEXT, true);
+                    TextView state = host.label("", 13, MUTED, false);
+                    card.addView(title, host.full());
+                    card.addView(state, host.full());
+                    card.addView(host.button("Voir l’opération", false, () -> showOperation(operation.id())), host.full());
+                    cards.put(operation.id(), new Card(title, state));
+                    cardsContainer.addView(card, host.full());
                 }
             }
-        } catch (IllegalArgumentException | SecurityException | UnsupportedOperationException ignored) {
-            // Some document providers have no corresponding MediaStore row.
+            emptyOperations.setVisibility(views.isEmpty() ? VISIBLE : GONE);
+            for (MergeOperations.View op : views) {
+                Card card = cards.get(op.id());
+                TextView title = card.title;
+                title.setText(op.name() + " · " + count(op.count()));
+                CompressionQueue.View job = linked.get(op.id());
+                String compressionState = job == null ? measurementStatus(op) : compressionStatus(job);
+                card.state.setText("Fusion · " + fusionStatus(op) + "\nCompression · " + compressionState);
+            }
+            return;
         }
-        long time;
-        String dateLabel;
-        try (ParcelFileDescriptor file = resolver.openFileDescriptor(uri, "r")) {
-            time = file == null ? 0 : storageCreationTime(file.getFd());
+
+        for (MergeOperations.View op : views) {
+            if (!op.id().equals(operationId)) continue;
+            CompressionQueue.View job = linked.get(op.id());
+            DetailLayout now = new DetailLayout(op.phase(), op.state(), op.name(), op.segments(), op.conversion(),
+                    job == null ? null : job.state(), expanded);
+            if (!now.equals(layout)) {
+                buildOperation(op, job);
+                layout = now;
+            }
+            fusionState.setText(fusionStatus(op));
+            fusionProgress.setProgress(op.assembled() ? 100 : op.percent());
+            compressionState.setText(job == null ? measurementStatus(op) : compressionStatus(job));
+            compressionProgress.setProgress(job == null ? (op.assembled() ? op.percent() : 0) : job.percent());
+            return;
         }
-        if (time > 0) dateLabel = "Création";
-        else if (dateAdded > 0) {
-            time = dateAdded;
-            dateLabel = "Ajout au stockage";
-        } else {
-            time = modified;
-            dateLabel = modified > 0 ? "Dernière modification" : "Date indisponible · tri par nom";
-        }
-        if (!batch.isEmpty()) dateLabel = "Séquence du lot";
-        return new Item(uri, name, time, dateLabel, batch);
+        backToOperations();
     }
 
-    private void merge() {
-        if (items.size() < 2) return;
-        pause();
-        discardDraft();
-        refresh();
-        List<Item> ordered = items;
-        host.startTrackedJob("Analyse des pistes…", progress -> prepare(ordered, progress), prepared -> {
-            MergePlanner.Plan plan = prepared.plan;
-            if (plan.conversionCount() == 0) {
-                export(prepared);
-                return;
+    private static String fusionStatus(MergeOperations.View op) {
+        if (op.assembled()) return "Assemblage terminé";
+        return operationStatus(op);
+    }
+
+    private static String measurementStatus(MergeOperations.View op) {
+        if (!op.assembled()) return "En attente de l’assemblage";
+        return op.state() == MergeOperations.State.READY ? "Profils prêts · Choisissez une option" : operationStatus(op);
+    }
+
+    private static String operationStatus(MergeOperations.View op) {
+        return switch (op.state()) {
+            case QUEUED -> "En file d’attente";
+            case RUNNING -> (op.message().isEmpty() ? "Démarrage…" : op.message()) + " · " + op.percent() + " %";
+            case PAUSED -> "En pause · " + op.percent() + " %";
+            case APPROVAL -> "Conversion à confirmer";
+            case READY -> "Terminé";
+            case FAILED -> "Traitement interrompu";
+            case CANCELLED -> "Annulé";
+        };
+    }
+
+    private String compressionStatus(CompressionQueue.View job) {
+        String stage = job.exportOnly() ? "Enregistrement direct" : job.profileLabel();
+        return stage + " · " + switch (job.state()) {
+            case QUEUED -> "En file d’attente";
+            case RUNNING -> (job.exportOnly() || job.percent() >= 95 ? "Enregistrement" : "Compression et vérification")
+                    + " · " + job.percent() + " %";
+            case PAUSED -> "En pause · " + job.percent() + " %";
+            case COMPLETE -> "Enregistrée · " + CompressionControls.size(host, job.resultBytes());
+            case FAILED -> "Traitement interrompu";
+            case CANCELLED -> "Annulé";
+        };
+    }
+
+    private void buildOperation(MergeOperations.View op, CompressionQueue.View job) {
+        operationBody.removeAllViews();
+        operationBody.addView(host.label(op.name(), 18, TEXT, true), host.full());
+
+        LinearLayout assembly = host.panel();
+        assembly.addView(host.label("Fusion", 16, TEXT, true), host.full());
+        fusionState = host.label("", 13, TEXT, false);
+        assembly.addView(fusionState, host.full());
+        fusionProgress = progressBar(assembly);
+        if (!op.conversion().isEmpty()) assembly.addView(host.label(op.conversion(), 12, MUTED, false), host.full());
+        if (!op.assembled()) assemblyActions(assembly, op);
+        operationBody.addView(assembly, host.full());
+
+        LinearLayout encoding = host.panel();
+        encoding.addView(host.label("Compression", 16, TEXT, true), host.full());
+        compressionState = host.label("", 13, TEXT, false);
+        encoding.addView(compressionState, host.full());
+        compressionProgress = progressBar(encoding);
+        if (job != null) compressionActions(encoding, job);
+        else if (op.assembled()) {
+            encoding.addView(host.label("Fusion assemblée · " + CompressionControls.size(host, op.merged().length()),
+                    13, MUTED, false), host.full());
+            if (op.state() == MergeOperations.State.READY) {
+                CompressionControls.Profiles profiles = new CompressionControls.Profiles(host);
+                profiles.show(op.estimates());
+                boolean smallGain = op.estimates().stream().allMatch(estimate -> estimate.bytes() >= op.merged().length() * 0.999);
+                encoding.addView(host.label(smallGain ? "Aucun gain significatif estimé sur les extraits."
+                        : "Taille finale et temps actif estimés sur des extraits. La résolution est conservée.", 13, MUTED, false), host.full());
+                encoding.addView(profiles, host.full());
+                encoding.addView(host.button("Lancer la compression", !smallGain,
+                        () -> launchCompression(op, profiles.selected())), host.full());
+            } else {
+                assemblyActions(encoding, op);
             }
-            pendingPreparation = prepared;
-            new AlertDialog.Builder(host).setTitle("Fusion compatible")
-                    .setMessage(plan.videoConversions() + " vidéo(s) à réencoder · "
-                            + plan.audioOnlyConversions() + " segment(s) avec audio à adapter · "
-                            + (ordered.size() - plan.conversionCount()) + " segment(s) à copier.\n\n"
-                            + "Fichier de sortie " + plan.extension())
-                    .setNegativeButton("Annuler", null)
-                    .setPositiveButton("Convertir et fusionner", (dialog, button) -> {
-                        pendingPreparation = null;
-                        export(prepared);
-                    })
-                    .setOnDismissListener(dialog -> {
-                        if (pendingPreparation == prepared) {
-                            pendingPreparation = null;
-                            MainActivity.deleteTree(prepared.folder);
-                        }
-                    })
-                    .show();
-        });
+            if (mayExport(op.state())) {
+                String originalSize = CompressionControls.size(host, op.merged().length());
+                boolean directRecommended = op.estimates().stream().allMatch(estimate -> estimate.bytes() >= op.merged().length() * 0.999);
+                encoding.addView(host.button("Enregistrer sans compression · " + originalSize, directRecommended,
+                        () -> launchCompression(op, null)), host.full());
+            }
+        }
+        operationBody.addView(encoding, host.full());
+
+        LinearLayout segments = host.panel();
+        segments.addView(host.button(count(op.count()) + (expanded ? " · Masquer" : " · Voir la liste"), false, () -> {
+            expanded = !expanded;
+            sync();
+        }), host.full());
+        if (expanded) {
+            if (op.segments().isEmpty()) segments.addView(host.label("Ordre en cours d’analyse", 13, MUTED, false));
+            for (int i = 0; i < op.segments().size(); i++) {
+                MergeProcessing.Segment segment = op.segments().get(i);
+                segments.addView(host.label((i + 1) + ". " + segment.name(), 14, TEXT, false), host.full());
+                String date = segment.time() <= 0 ? "" : " · " + DateFormat.getDateFormat(host).format(new Date(segment.time()))
+                        + " " + DateFormat.getTimeFormat(host).format(new Date(segment.time()));
+                segments.addView(host.label(segment.dateLabel() + date, 12, MUTED, false), host.full());
+            }
+        }
+        operationBody.addView(segments, host.full());
+
+        boolean finished = job == null ? mayExport(op.state()) : switch (job.state()) {
+            case COMPLETE, FAILED, CANCELLED -> true;
+            default -> false;
+        };
+        if (finished) operationBody.addView(host.button("Retirer l’opération", false, () -> askToForget(op, job)), host.full());
+    }
+
+    private static boolean mayExport(MergeOperations.State state) {
+        return state == MergeOperations.State.READY || state == MergeOperations.State.CANCELLED || state == MergeOperations.State.FAILED;
+    }
+
+    private android.widget.ProgressBar progressBar(LinearLayout panel) {
+        var bar = new android.widget.ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        panel.addView(bar, host.full());
+        return bar;
+    }
+
+    private void assemblyActions(LinearLayout panel, MergeOperations.View op) {
+        String action = op.assembled() ? "la mesure" : "la fusion";
+        LinearLayout row = host.row();
+        switch (op.state()) {
+            case RUNNING, QUEUED -> {
+                row.addView(host.button("Mettre en pause", false, () -> {
+                    operations.pause(op.id());
+                    sync();
+                }), host.weight());
+                addCancel(row, op.id(), action);
+            }
+            case PAUSED -> {
+                row.addView(host.button("Reprendre", true, () -> resume(op.id())), host.weight());
+                addCancel(row, op.id(), action);
+                if (!op.message().isEmpty()) panel.addView(host.label(op.message(), 12, MUTED, false), host.full());
+            }
+            case APPROVAL -> {
+                panel.addView(host.button("Convertir et fusionner", true, () -> {
+                    operations.approve(op.id());
+                    startService();
+                }), host.full());
+                addCancel(row, op.id(), action);
+            }
+            case FAILED, CANCELLED -> {
+                panel.addView(host.button("Relancer " + action, false, () -> resume(op.id())), host.full());
+                if (op.state() == MergeOperations.State.FAILED) {
+                    panel.addView(host.button("Voir l’erreur", false, () -> CompressionControls.showError(host, op.message())), host.full());
+                }
+            }
+            case READY -> { }
+        }
+        if (row.getChildCount() > 0) panel.addView(row, host.full());
+    }
+
+    private void addCancel(LinearLayout row, String id, String action) {
+        row.addView(host.button("Annuler " + action, false, () -> {
+            operations.cancel(id);
+            sync();
+        }), host.weight());
+    }
+
+    private void resume(String id) {
+        operations.resume(id);
+        startService();
+    }
+
+    private void startService() {
+        CompressionControls.startService(host, queue);
+        sync();
+    }
+
+    private void launchCompression(MergeOperations.View op, VideoEngine.CompressionEstimate estimate) {
+        queue.addOperation(op.id(), op.name(), op.merged(), estimate, op.sources());
+        startService();
+    }
+
+    private void compressionActions(LinearLayout panel, CompressionQueue.View job) {
+        if (!job.exportOnly()) {
+            panel.addView(host.label(CompressionControls.description(job.profileLabel(), host, job.estimateBytes(), job.estimateMillis()),
+                    13, MUTED, false), host.full());
+        }
+        switch (job.state()) {
+            case QUEUED, RUNNING, PAUSED -> {
+                LinearLayout row = host.row();
+                boolean paused = job.state() == CompressionQueue.State.PAUSED;
+                row.addView(host.button(paused ? "Reprendre" : "Mettre en pause", paused, () -> {
+                    if (paused) {
+                        queue.resume(job.id());
+                        startService();
+                    } else {
+                        queue.pause(job.id());
+                        sync();
+                    }
+                }), host.weight());
+                row.addView(host.button("Annuler", false, () -> {
+                    queue.cancel(job.id());
+                    sync();
+                }), host.weight());
+                panel.addView(row, host.full());
+                if (paused && !job.error().isEmpty()) panel.addView(host.label(job.error(), 12, MUTED, false), host.full());
+            }
+            case COMPLETE -> panel.addView(host.button("Aperçu et comparaison", true, () -> inspect(job)), host.full());
+            case FAILED, CANCELLED -> {
+                if (job.state() == CompressionQueue.State.FAILED) {
+                    panel.addView(host.button("Voir l’erreur", false, () -> CompressionControls.showError(host, job.error())), host.full());
+                }
+                panel.addView(host.button("Revenir aux options", false, () -> {
+                    if (queue.forget(job.id())) sync();
+                    else status.setText("Attendez la fin de l’annulation.");
+                }), host.full());
+            }
+        }
+    }
+
+    private void askToForget(MergeOperations.View op, CompressionQueue.View job) {
+        if (reviewWorker.busy()) return;
+        new AlertDialog.Builder(host).setTitle("Retirer l’opération ?")
+                .setMessage("Les copies de travail seront effacées.")
+                .setNegativeButton("Garder", null).setPositiveButton("Retirer", (dialog, button) -> {
+                    clearResult();
+                    if ((job == null || queue.forget(job.id())) && operations.forget(op.id())) backToOperations();
+                    else status.setText("Attendez la fin du traitement.");
+                }).show();
     }
 
     private void inspect(CompressionQueue.View selected) {
         CompressionQueue.View job = queue.find(selected.id());
         if (job == null) return;
-        host.startJob("Ouverture de la comparaison…", () -> engine.probe(job.result(), job.name()), source -> {
+        reviewJob("Ouverture de la comparaison…", () -> engine.probe(job.result(), job.name()), source -> {
             clearResult();
             result = new Result(job, source.duration());
             deletable = job.mergeSources();
             String before = CompressionControls.size(host, job.original().length());
             String after = CompressionControls.size(host, job.resultBytes());
             boolean reduced = job.resultBytes() < job.original().length();
-            comparison.setText(job.name() + " · " + job.profile().label
+            comparison.setText(job.name() + " · " + (job.exportOnly() ? "Enregistrement direct" : job.profileLabel())
                     + "\nOriginal · " + before + "\nRésultat · " + after
-                    + (reduced ? "\nImages, son et horodatages vérifiés" : "\nAucun gain sans perte"));
+                    + (reduced ? (job.lossy() ? "\nVidéo et son contrôlés" : "\nImages, son et horodatages vérifiés")
+                            : job.exportOnly() ? "" : "\nAucun gain · Fusion originale enregistrée"));
             status.setText("Fusion enregistrée dans Téléchargements / Video Segmenter.");
             switchPreview(false, false);
             post(() -> smoothScrollTo(0, review.getTop()));
@@ -313,180 +527,6 @@ final class MergePanel extends ScrollView {
 
     private File activeFile() { return showingOriginal ? result.job.original() : result.job.result(); }
 
-    private void discardDraft() {
-        if (draft != null) MainActivity.deleteTree(draft.source.file().getParentFile());
-        draft = null;
-        profiles.show(List.of());
-    }
-
-    private void compress() {
-        var estimate = profiles.selected();
-        if (draft == null || estimate == null) return;
-        String id = queue.add(draft.source, estimate, draft.sources);
-        draft = null;
-        profiles.show(List.of());
-        status.setText("");
-        refresh();
-        tasks.showOnCompletion(id);
-        tasks.syncJobs();
-        CompressionControls.startService(host, queue);
-    }
-
-    private Prepared prepare(List<Item> ordered, MainActivity.JobProgress progress) throws Exception {
-        File folder = Files.createTempDirectory(Files.createDirectories(queue.storage().toPath()), "merge-").toFile();
-        boolean complete = false;
-        try {
-            ArrayList<CompressionQueue.MergeSource> sources = new ArrayList<>();
-            ArrayList<MergePlanner.Clip> clips = new ArrayList<>();
-            int total = ordered.size();
-            for (int i = 0; i < total; i++) {
-                progress.update("Import et analyse des pistes · " + i + " / " + total, 100 * i / total);
-                Item item = ordered.get(i);
-                File inputFile = new File(folder, "input-" + i + VideoEngine.extension(item.name));
-                byte[] fingerprint;
-                try (InputStream input = open(item.uri); OutputStream copy = Files.newOutputStream(inputFile.toPath())) {
-                    fingerprint = digest(input, copy);
-                }
-                sources.add(new CompressionQueue.MergeSource(item.uri, java.util.HexFormat.of().formatHex(fingerprint)));
-                clips.add(engine.probeMerge(inputFile, item.name));
-            }
-            engine.checkCancelled();
-            MergePlanner.Plan plan = MergePlanner.plan(clips);
-            complete = true;
-            return new Prepared(folder, plan, sources);
-        } finally {
-            if (!complete) MainActivity.deleteTree(folder);
-        }
-    }
-
-    private void export(Prepared prepared) {
-        host.startTrackedJob("Préparation des segments…", progress -> createMerge(prepared, progress), assembled -> {
-            draft = assembled;
-            estimateSummary.setText(draft.source.name() + " · " + CompressionControls.size(host, draft.source.file().length())
-                    + "\nTaille et temps actif estimés sur des extraits de la fusion");
-            profiles.show(draft.estimates);
-            status.setText("");
-            refresh();
-            post(() -> smoothScrollTo(0, compression.getTop()));
-        });
-    }
-
-    private Draft createMerge(Prepared prepared, MainActivity.JobProgress progress) throws Exception {
-        boolean complete = false;
-        File folder = prepared.folder;
-        MergePlanner.Plan plan = prepared.plan;
-        try {
-            List<File> parts = prepareParts(prepared, progress);
-            VideoEngine.Source first = plan.parts().get(0).clip().source();
-            String name = first.name().substring(0, first.name().length() - first.extension().length())
-                    + "-fusion" + plan.extension();
-            File output = new File(folder, "fusion" + plan.extension());
-            long expectedDuration = plan.parts().stream().mapToLong(part -> part.clip().source().duration()).sum();
-            progress.update("Assemblage des segments…", 80);
-            engine.joinParts(folder, parts, plan.container(), output, milliseconds -> {
-                int percent = 80 + (int) Math.min(10, 10.0 * Math.max(0, milliseconds) / expectedDuration);
-                progress.update("Assemblage des segments…", percent);
-            });
-            VideoEngine.Source verified = engine.probe(output, name);
-            if (!plan.videoCodec().equals(verified.video().codec()) || verified.audio().size() != plan.audio().size()) {
-                throw new IOException("Les pistes attendues sont absentes du fichier fusionné.");
-            }
-            for (int i = 0; i < verified.audio().size(); i++) {
-                if (!verified.audio().get(i).codec().equals(plan.audio().get(i).codec())) {
-                    throw new IOException("Le codec audio attendu est absent du fichier fusionné.");
-                }
-            }
-            for (File part : parts) Files.delete(part.toPath());
-            progress.update("Mesure des profils de compression…", 90);
-            var estimates = engine.estimateCompression(verified, folder);
-            engine.checkCancelled();
-            progress.update("Profils de compression prêts", 100);
-            complete = true;
-            return new Draft(verified, estimates, prepared.sources);
-        } finally {
-            if (!complete) MainActivity.deleteTree(folder);
-        }
-    }
-
-    private List<File> prepareParts(Prepared prepared, MainActivity.JobProgress progress) throws Exception {
-        MergePlanner.Plan plan = prepared.plan;
-        int workers = Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors()));
-        ExecutorService pool = Executors.newFixedThreadPool(workers);
-        ExecutorCompletionService<Void> tasks = new ExecutorCompletionService<>(pool);
-        ArrayList<File> files = new ArrayList<>();
-        long[] durations = plan.parts().stream().mapToLong(part -> part.clip().source().duration()).toArray();
-        long totalDuration = Arrays.stream(durations).sum();
-        long[] processed = new long[durations.length];
-        int[] completed = {0, 0};
-        boolean success = false;
-        try {
-            progress.update("Préparation des segments · 0 / " + durations.length, 0);
-            for (int i = 0; i < durations.length; i++) {
-                final int index = i;
-                MergePlanner.Part part = plan.parts().get(i);
-                File output = new File(prepared.folder, "part-" + i + plan.extension().toLowerCase(java.util.Locale.ROOT));
-                files.add(output);
-                tasks.submit(() -> {
-                    engine.prepareMergePart(plan, part, output, milliseconds -> {
-                        synchronized (processed) {
-                            processed[index] = Math.min(durations[index], Math.max(processed[index], milliseconds));
-                            reportPreparation(progress, processed, completed, plan.conversionCount(), totalDuration);
-                        }
-                    });
-                    Files.delete(part.clip().source().file().toPath());
-                    synchronized (processed) {
-                        processed[index] = durations[index];
-                        completed[0]++;
-                        if (part.converts()) completed[1]++;
-                        reportPreparation(progress, processed, completed, plan.conversionCount(), totalDuration);
-                    }
-                    return null;
-                });
-            }
-            for (int i = 0; i < durations.length; i++) tasks.take().get();
-            success = true;
-            return files;
-        } catch (ExecutionException error) {
-            if (error.getCause() instanceof Exception cause) throw cause;
-            throw error;
-        } finally {
-            if (!success) engine.cancel();
-            pool.shutdownNow();
-            boolean interrupted = false;
-            while (!pool.isTerminated()) {
-                try { pool.awaitTermination(1, TimeUnit.SECONDS); }
-                catch (InterruptedException error) { interrupted = true; }
-            }
-            if (interrupted) Thread.currentThread().interrupt();
-        }
-    }
-
-    private void reportPreparation(MainActivity.JobProgress progress, long[] processed,
-                                   int[] completed, int conversions, long totalDuration) {
-        int percent = (int) (80.0 * Arrays.stream(processed).sum() / Math.max(1, totalDuration));
-        String text = "Segments prêts · " + completed[0] + " / " + processed.length;
-        if (conversions > 0) text += "\nConversions terminées · " + completed[1] + " / " + conversions;
-        progress.update(text, percent);
-    }
-
-    private InputStream open(Uri uri) throws IOException {
-        InputStream input = resolver.openInputStream(uri);
-        if (input == null) throw new IOException("Un fichier n’est plus disponible.");
-        return input;
-    }
-
-    private byte[] digest(InputStream input, OutputStream output) throws Exception {
-        MessageDigest hash = MessageDigest.getInstance("SHA-256");
-        byte[] buffer = new byte[128 * 1024];
-        int length;
-        while ((length = input.read(buffer)) != -1) {
-            engine.checkCancelled();
-            hash.update(buffer, 0, length);
-            if (output != null) output.write(buffer, 0, length);
-        }
-        return hash.digest();
-    }
-
     private void previewFailed() {
         if (result == null) return;
         if (triedProxy) {
@@ -497,7 +537,7 @@ final class MergePanel extends ScrollView {
         triedProxy = true;
         File input = activeFile();
         File proxy = new File(result.job.original().getParentFile(), showingOriginal ? "apercu-original.mp4" : "apercu-resultat.mp4");
-        host.startJob("Préparation de l’aperçu…", () -> {
+        reviewJob("Préparation de l’aperçu…", () -> {
             if (!proxy.isFile()) {
                 try { engine.preview(engine.probe(input, input.getName()), proxy); }
                 catch (Exception error) { Files.deleteIfExists(proxy.toPath()); throw error; }
@@ -547,9 +587,9 @@ final class MergePanel extends ScrollView {
     private void deleteSources() {
         Result validated = result;
         List<CompressionQueue.MergeSource> selected = deletable;
-        host.startJob("Vérification et suppression des sources…", () -> {
-            try (InputStream exported = open(validated.job.exportUri())) {
-                if (!java.util.HexFormat.of().formatHex(digest(exported, null)).equals(validated.job.exportDigest())) {
+        reviewJob("Vérification et suppression des sources…", () -> {
+            try (InputStream exported = reviewProcessing.open(validated.job.exportUri())) {
+                if (!java.util.HexFormat.of().formatHex(reviewProcessing.digest(exported, null)).equals(validated.job.exportDigest())) {
                     throw new IOException("Le fichier fusionné a changé ou n’est plus lisible. Les sources sont conservées.");
                 }
             }
@@ -558,7 +598,7 @@ final class MergePanel extends ScrollView {
             for (CompressionQueue.MergeSource fingerprint : selected) {
                 try {
                     byte[] current;
-                    try (InputStream original = open(fingerprint.uri())) { current = digest(original, null); }
+                    try (InputStream original = reviewProcessing.open(fingerprint.uri())) { current = reviewProcessing.digest(original, null); }
                     if (java.util.HexFormat.of().formatHex(current).equals(fingerprint.digest())
                             && DocumentsContract.deleteDocument(resolver, fingerprint.uri())) {
                         deleted++;
@@ -567,10 +607,10 @@ final class MergePanel extends ScrollView {
                     remaining.add(fingerprint);
                 }
             }
+            queue.updateMergeSources(validated.job.id(), remaining);
             return new Deletion(deleted, remaining);
         }, outcome -> {
             deletable = outcome.remaining;
-            queue.updateMergeSources(validated.job.id(), outcome.remaining);
             String message = outcome.count + (outcome.count == 1 ? " source supprimée." : " sources supprimées.");
             int remaining = outcome.remaining.size();
             if (remaining > 0) message += " " + remaining + (remaining == 1 ? " source conservée." : " sources conservées.")
@@ -583,8 +623,6 @@ final class MergePanel extends ScrollView {
     }
 
     private void refresh() {
-        merge.setEnabled(items.size() >= 2);
-        compression.setVisibility(draft == null ? View.GONE : View.VISIBLE);
         review.setVisibility(result == null ? View.GONE : View.VISIBLE);
         original.setEnabled(result != null && !result.job.original().equals(result.job.result()));
         original.setSelected(showingOriginal);
@@ -594,8 +632,8 @@ final class MergePanel extends ScrollView {
         fullscreen.setEnabled(preview.ready());
         play.setText(preview.isPlaying() ? "Pause" : "Lire");
         seek.setEnabled(preview.ready());
-        confirm.setEnabled(played && !showingOriginal && preview.ready() && !confirmed);
-        delete.setEnabled(confirmed && !deletable.isEmpty());
+        confirm.setEnabled(played && !showingOriginal && preview.ready() && !confirmed && !reviewWorker.busy());
+        delete.setEnabled(confirmed && !deletable.isEmpty() && !reviewWorker.busy());
         if (result != null) {
             long position = preview.currentTime();
             seek.setProgress((int) Math.min(seek.getMax(), position * seek.getMax() / Math.max(1, result.duration)));
@@ -638,6 +676,8 @@ final class MergePanel extends ScrollView {
     }
 
     private void clearResult() {
+        reviewGeneration++;
+        status.setText("");
         if (fullscreenDialog != null) fullscreenDialog.dismiss();
         pause();
         preview.close();
@@ -647,12 +687,29 @@ final class MergePanel extends ScrollView {
         refresh();
     }
 
+    private <T> void reviewJob(String message, MainActivity.Job<T> task, java.util.function.Consumer<T> done) {
+        if (reviewWorker.busy()) return;
+        status.setText(message);
+        long generation = reviewGeneration;
+        reviewWorker.run(task, value -> {
+            if (generation == reviewGeneration) {
+                status.setText("");
+                done.accept(value);
+            }
+            refresh();
+        }, error -> {
+            if (generation == reviewGeneration) {
+                status.setText("");
+                CompressionControls.showError(host, error.getLocalizedMessage());
+            }
+            refresh();
+        });
+        refresh();
+    }
+
     void close() {
-        discardDraft();
+        removeCallbacks(updates);
+        reviewWorker.close();
         clearResult();
-        if (pendingPreparation != null) {
-            MainActivity.deleteTree(pendingPreparation.folder);
-            pendingPreparation = null;
-        }
     }
 }
