@@ -633,7 +633,7 @@ final class VideoEngine {
         long sampledDuration = duration * windows;
         boolean canEncode = singleVideoTrack(input);
         ArrayList<CompressionEstimate> estimates = new ArrayList<>();
-        long remuxBytes = 0;
+        long remuxBytes = estimateRemuxSize(input, originalSize);
         long remuxNanos = 0;
         long verifyNanos = 0;
         for (int i = 0; i < windows; i++) {
@@ -643,14 +643,12 @@ final class VideoEngine {
                 long before = System.nanoTime();
                 compressionCandidate(input, sample, null, 0, start, duration, null);
                 remuxNanos += System.nanoTime() - before;
-                remuxBytes += Files.size(sample.toPath());
                 before = System.nanoTime();
                 decodedFingerprint(probe(sample, sample.getName()), null);
                 verifyNanos += System.nanoTime() - before;
             } catch (IOException | org.json.JSONException error) {
                 checkCancelled();
                 // A short remux can start between keyframes or have no audio samples.
-                remuxBytes = originalSize;
             } finally {
                 Files.deleteIfExists(sample.toPath());
             }
@@ -677,16 +675,39 @@ final class VideoEngine {
                     }
                     if (!usable) break;
                 }
-                if (usable) bytes = Math.min(bytes, encodedBytes);
+                if (usable) bytes = Math.min(bytes,
+                        Math.round(encodedBytes * (input.duration / (double) Math.max(1, sampledDuration))));
             }
             double scale = input.duration / (double) Math.max(1, sampledDuration);
-            long size = Math.min(originalSize, Math.max(1, Math.round(bytes * scale)));
+            long size = Math.max(1, bytes);
             // Full work includes source verification, the two candidate attempts and result verification.
             long time = Math.max(1_000, Math.round((remuxNanos + encodeNanos
                     + verifyNanos * (usable ? 3 : 2)) * scale / 1_000_000));
             estimates.add(new CompressionEstimate(profile, size, time));
         }
         return estimates;
+    }
+
+    private long estimateRemuxSize(Source input, long originalSize) throws Exception {
+        ArrayList<String> command = new ArrayList<>(List.of("-v", "error"));
+        command.addAll(INPUT);
+        command.addAll(List.of("-show_packets", "-show_entries", "packet=size", "-of", "csv=p=0",
+                input.file.getAbsolutePath()));
+        long[] totals = new long[2];
+        try {
+            run("ffprobe", command, row -> {
+                if (row.isEmpty() || !Character.isDigit(row.charAt(0))) return;
+                int comma = row.indexOf(',');
+                totals[0] += Long.parseLong(comma < 0 ? row : row.substring(0, comma));
+                totals[1]++;
+            });
+        } catch (IOException error) {
+            checkCancelled();
+            return originalSize;
+        }
+        if (totals[1] == 0) return originalSize;
+        int packetOverhead = "avi".equals(input.format()) ? 32 : 16;
+        return Math.min(originalSize, totals[0] + totals[1] * packetOverhead + 4096);
     }
 
     private static long sampleStart(Source input, long duration, int windows, int index) {

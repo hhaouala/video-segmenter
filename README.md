@@ -4,7 +4,7 @@
 
 ## Installer et monter
 
-[Télécharger l’APK signé 1.5.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.5.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
+[Télécharger l’APK signé 1.5.1 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.5.1.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
 
 1. Touchez **Ouvrir** pour choisir un MP4, AVI, WebM, M4V, MOV ou MKV.
 2. Tracez un segment en glissant sur la timeline ou touchez **Ajouter** pour le créer depuis le curseur. Sélectionnez un segment sur la timeline ou dans la liste.
@@ -39,7 +39,7 @@ Jusqu’à deux segments sont préparés en parallèle. Le suivi indique les fic
 
 ## Compresser et comparer
 
-1. Dans **Compresser**, choisissez une vidéo. La mesure sur de courts extraits affiche une taille et un temps actif estimés pour **Faible**, **Normal**, **High** et **Exp**. Le temps réel varie avec la vidéo et la charge du téléphone. Un profil plus lent peut aboutir à la même taille ou à un fichier plus gros qu’un autre profil.
+1. Dans **Compresser**, choisissez une vidéo. La mesure sur de courts extraits et la lecture des tailles de paquets affichent une taille et un temps actif estimés pour **Faible**, **Normal**, **High** et **Exp**. Le temps réel varie avec la vidéo et la charge du téléphone. Un profil plus lent peut aboutir à la même taille ou à un fichier plus gros qu’un autre profil.
 2. Choisissez un profil, puis touchez **Lancer la compression**. Deux compressions peuvent avancer en parallèle pendant que vous utilisez le téléphone. La file affiche la progression et les tâches suivantes. **Mettre en pause** libère une des deux places. **Reprendre** relance le processus en cours si Android l’a gardé en mémoire. Après l’arrêt du processus par Android, **Reprendre** redémarre la tâche depuis le début. Une notification indique l’avancement des tâches actives.
 3. Lorsque la tâche est terminée, touchez **Comparer**. **Original** et **Résultat** permettent de comparer à la même position. Touchez **Confirmer et enregistrer** pour exporter la version plus petite.
 
