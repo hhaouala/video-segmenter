@@ -1,0 +1,19 @@
+Model: gpt-6.2-sol
+Reasoning effort: high
+Evidence: rollout-2026-12-09T20-15-45-01a25c72-9d90-7702-9667-856ee72870c0.jsonl:4023 (turn_context), :4238 (response_item)
+Association: Même identifiant de tour, après l’entrée et avant la suivante dans le journal.
+Phase: final_answer
+--- RAW RESPONSE BODY ---
+Ta capture montre **un seul segment**. « Sélection » indiquait les bornes que tu avais demandées, et la ligne au-dessus les bornes ajustées aux images clés. La **1.8.0** regroupe désormais les deux sous **Segment 1**, avec les libellés **Bornes demandées** et **Bornes ajustées pour l’export**.
+
+L’ancien mode précis réencodait pour couper entre deux images clés. Il était présélectionné quand le découpage automatique en 29 secondes ne trouvait pas assez d’images clés. [Documentation FFmpeg](https://www.ffmpeg.org/ffmpeg.html)
+
+Tu as maintenant trois choix :
+
+- **Sans réencodage**, par défaut, ajuste les bornes aux images clés.
+- **Précis à l’image sans réencodage** vérifie que les images exportées correspondent à la sélection. Si les bornes sont incompatibles, l’application te l’indique.
+- **Précis à l’image avec réencodage** reste disponible sur choix explicite.
+
+L’analyse et l’export tournent en arrière-plan. L’onglet **Découper → Exports** affiche la progression et les commandes de pause, reprise et annulation.
+
+**[Télécharger l’APK signé 1.8.0](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.8.0.apk)**. La file d’export a été testée avec FFmpeg et un stockage Android simulé. Le Magic V6 étant hors ligne, l’installation et la vérification à l’écran restent à faire. Cette réponse sera reprise au prochain export des échanges.

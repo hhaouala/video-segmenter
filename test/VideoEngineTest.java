@@ -14,6 +14,14 @@ public final class VideoEngineTest {
                 new VideoEngine.Track(0, "h264", "yuv420p"),
                 List.of(new VideoEngine.Track(1, "aac", ""), new VideoEngine.Track(2, "aac", "")));
         VideoEngine.Timeline timeline = engine.index(source);
+        var choices = ExportCuts.suggest(timeline, List.of(new VideoEngine.Range(251, 1719),
+                new VideoEngine.Range(1000, 2000), new VideoEngine.Range(5900, 6000)));
+        if (!choices.equals(List.of(
+                new ExportCuts.Suggestions(List.of(0L, 1000L), List.of(1000L, 2000L)),
+                new ExportCuts.Suggestions(List.of(0L, 2000L), List.of(1000L, 3000L)),
+                new ExportCuts.Suggestions(List.of(5000L), List.of(5000L))))) {
+            throw new AssertionError(choices);
+        }
         List<VideoEngine.Range> requested = List.of(new VideoEngine.Range(4119, 4879), new VideoEngine.Range(251, 719));
         List<VideoEngine.Range> aligned = VideoEngine.plan(source, timeline, requested, false);
         if (!aligned.equals(List.of(new VideoEngine.Range(4000, 5000), new VideoEngine.Range(0, 1000)))) {

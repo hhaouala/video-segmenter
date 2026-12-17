@@ -25,7 +25,8 @@ final class ExportOperations {
     record Output(String name, Uri uri, long duration) {}
     record View(String id, String name, ExportCuts.Mode mode, boolean separate, boolean canEncode, boolean render,
                 State state, int percent, String message, List<VideoEngine.Range> requested,
-                List<VideoEngine.Range> planned, List<Output> outputs, String path) {}
+                List<VideoEngine.Range> planned, List<Output> outputs, String path, File source, long duration,
+                List<Integer> clipIds, List<ExportCuts.Suggestions> suggestions) {}
 
     private static ExportOperations instance;
 
@@ -36,14 +37,17 @@ final class ExportOperations {
         boolean separate, canEncode, render, staged;
         State state = State.QUEUED;
         int percent;
+        long duration;
+        List<Integer> clipIds = List.of();
         List<VideoEngine.Range> requested, planned = List.of();
+        List<ExportCuts.Suggestions> suggestions = List.of();
         final ArrayList<Output> outputs = new ArrayList<>();
         VideoEngine engine;
         VideoEngine.Timeline timeline;
 
         View view() {
             return new View(id, name, mode, separate, canEncode, render, state, percent, message,
-                    requested, planned, List.copyOf(outputs), path);
+                    requested, planned, List.copyOf(outputs), path, source, duration, clipIds, suggestions);
         }
 
         boolean needsSource() {
@@ -84,11 +88,19 @@ final class ExportOperations {
     }
 
     private void restore(JSONObject item) throws JSONException {
+        if (!item.getBoolean("render") && item.getJSONArray("outputs").length() == 0) return;
         Job job = new Job();
         job.id = item.getString("id");
         job.name = item.getString("name");
         job.path = item.getString("path");
         job.source = new File(item.getString("source"));
+        job.duration = item.optLong("duration");
+        JSONArray ids = item.optJSONArray("clipIds");
+        if (ids != null) {
+            ArrayList<Integer> clips = new ArrayList<>(ids.length());
+            for (int i = 0; i < ids.length(); i++) clips.add(ids.getInt(i));
+            job.clipIds = List.copyOf(clips);
+        }
         job.mode = ExportCuts.Mode.valueOf(item.getString("mode"));
         job.requested = readRanges(item.getJSONArray("requested"));
         job.planned = readRanges(item.getJSONArray("planned"));
@@ -132,6 +144,7 @@ final class ExportOperations {
         JSONArray releases = new JSONArray();
         try {
             for (Job job : jobs.values()) {
+                if (!job.render && job.outputs.isEmpty()) continue;
                 JSONArray outputs = new JSONArray();
                 for (Output output : job.outputs) {
                     outputs.put(new JSONObject().put("name", output.name).put("uri", output.uri.toString())
@@ -139,6 +152,7 @@ final class ExportOperations {
                 }
                 array.put(new JSONObject().put("id", job.id).put("name", job.name).put("path", job.path)
                         .put("source", job.source.getAbsolutePath()).put("mode", job.mode.name())
+                        .put("duration", job.duration).put("clipIds", new JSONArray(job.clipIds))
                         .put("requested", writeRanges(job.requested)).put("planned", writeRanges(job.planned))
                         .put("separate", job.separate).put("canEncode", job.canEncode).put("render", job.render)
                         .put("staged", job.staged).put("state", job.state.name()).put("message", job.message)
@@ -153,10 +167,13 @@ final class ExportOperations {
         else if (!editor.commit()) throw new IllegalStateException("Impossible de mémoriser les fichiers de l’export.");
     }
 
-    synchronized String add(VideoEngine.Source source, List<VideoEngine.Range> requested, ExportCuts.Mode mode, boolean separate) {
+    synchronized String add(VideoEngine.Source source, List<Integer> clipIds, List<VideoEngine.Range> requested,
+                            ExportCuts.Mode mode, boolean separate) {
         Job job = new Job();
         job.id = UUID.randomUUID().toString();
         job.source = source.file();
+        job.duration = source.duration();
+        job.clipIds = List.copyOf(clipIds);
         job.name = source.name();
         job.path = separate ? SegmentExports.ROOT + SegmentExports.newBatch() : VideoDownloads.DIRECTORY;
         job.requested = List.copyOf(requested);
@@ -164,7 +181,6 @@ final class ExportOperations {
         job.canEncode = source.canBeExact();
         job.separate = separate;
         jobs.put(job.id, job);
-        persist(false);
         return job.id;
     }
 
@@ -196,6 +212,16 @@ final class ExportOperations {
         if (job == null || job.state != State.REVIEW) return;
         job.render = true;
         queue(job);
+    }
+
+    synchronized boolean discardReview(String id) {
+        Job job = jobs.get(id);
+        if (job == null || job.render || !job.outputs.isEmpty()) return false;
+        if (job.engine != null) job.engine.cancel();
+        job.state = State.CANCELLED;
+        jobs.remove(id);
+        reap();
+        return true;
     }
 
     synchronized void changeMode(String id, ExportCuts.Mode mode) {
@@ -232,6 +258,10 @@ final class ExportOperations {
         Job job = jobs.get(id);
         if (job == null || (job.state != State.RUNNING && job.state != State.QUEUED
                 && job.state != State.PAUSED && job.state != State.REVIEW)) return;
+        if (!job.render) {
+            discardReview(id);
+            return;
+        }
         if (job.engine != null) job.engine.cancel();
         else if (!job.outputs.isEmpty()) workers.execute(() -> discard(job));
         job.state = State.CANCELLED;
@@ -293,14 +323,18 @@ final class ExportOperations {
                         VideoEngine.processPercent(position, source.duration(), 0, job.render ? 5 : 98)));
             }
             if (!job.render) {
+                List<ExportCuts.Suggestions> suggestions = ExportCuts.suggest(timeline, job.requested);
+                synchronized (this) {
+                    job.timeline = timeline;
+                    job.suggestions = suggestions;
+                    job.duration = source.duration();
+                }
                 List<VideoEngine.Range> planned = ExportCuts.plan(source, timeline, job.requested, job.mode);
                 if (job.mode == ExportCuts.Mode.ENCODE && !job.separate && planned.size() > 32) {
                     throw new IOException("Pour plus de 32 segments, choisissez un fichier par segment ou un export sans réencodage.");
                 }
                 if (job.separate) VideoEngine.validatePartLengths(planned);
-                VideoEngine.Timeline indexed = timeline;
                 transition(job, engine, () -> {
-                    job.timeline = indexed;
                     job.planned = planned;
                     job.state = State.REVIEW;
                     job.percent = 100;

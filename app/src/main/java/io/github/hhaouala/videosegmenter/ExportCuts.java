@@ -43,6 +43,26 @@ final class ExportCuts {
         return List.copyOf(planned);
     }
 
+    record Suggestions(List<Long> starts, List<Long> ends) {}
+
+    static List<Suggestions> suggest(VideoEngine.Timeline timeline, List<VideoEngine.Range> requested) {
+        List<Long> keys = timeline.keys().stream().map(VideoEngine.Mark::ms).toList();
+        if (keys.size() < 2) return List.of();
+        List<Long> starts = keys.subList(0, keys.size() - 1);
+        return requested.stream().map(range -> new Suggestions(neighbours(starts, range.start()),
+                neighbours(keys, range.end()))).toList();
+    }
+
+    private static List<Long> neighbours(List<Long> times, long requested) {
+        int position = java.util.Collections.binarySearch(times, requested);
+        int next = position >= 0 ? position + 1 : -position - 1;
+        int previous = position >= 0 ? position - 1 : next - 1;
+        ArrayList<Long> choices = new ArrayList<>(2);
+        if (previous >= 0) choices.add(times.get(previous));
+        if (next < times.size()) choices.add(times.get(next));
+        return List.copyOf(choices);
+    }
+
     record Fingerprint(long count, byte[] hash) {}
 
     private static final class Window {

@@ -599,11 +599,61 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Vérifier les bornes", (dialog, which) -> planExport(selectedMode[0], separate[0])).show();
     }
 
+    private List<VideoEngine.Range> selectedRanges() {
+        return clips.stream().map(clip -> new VideoEngine.Range(clip.start, clip.end)).toList();
+    }
+
+    private List<Integer> selectedClipIds() {
+        return clips.stream().map(clip -> clip.id).toList();
+    }
+
     private void planExport(ExportCuts.Mode mode, boolean separate) {
-        List<VideoEngine.Range> requested = clips.stream().map(clip -> new VideoEngine.Range(clip.start, clip.end)).toList();
-        String id = ExportOperations.get(this).add(source, requested, mode, separate);
+        String id = ExportOperations.get(this).add(source, selectedClipIds(), selectedRanges(), mode, separate);
         openExports(id);
         CompressionControls.startService(this, CompressionQueue.get(this));
+    }
+
+    void applyExportBounds(ExportOperations.View review, List<VideoEngine.Range> adjusted) {
+        if (busy || source == null || !source.file().equals(review.source())
+                || !selectedClipIds().equals(review.clipIds()) || !selectedRanges().equals(review.requested())) {
+            Toast.makeText(this, "Le découpage a changé. Vérifie à nouveau les bornes de la sélection actuelle.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (adjusted.size() != clips.size() || review.suggestions().size() != clips.size()) return;
+        int firstChanged = -1;
+        int changed = 0;
+        for (int i = 0; i < clips.size(); i++) {
+            VideoEngine.Range old = review.requested().get(i);
+            VideoEngine.Range next = adjusted.get(i);
+            ExportCuts.Suggestions options = review.suggestions().get(i);
+            if (next.start() < 0 || next.start() >= next.end() || next.end() > source.duration()
+                    || (next.start() != old.start() && !options.starts().contains(next.start()))
+                    || (next.end() != old.end() && !options.ends().contains(next.end()))) return;
+            if (!old.equals(next)) {
+                if (firstChanged < 0) firstChanged = i;
+                changed++;
+            }
+        }
+        if (firstChanged < 0 || !ExportOperations.get(this).discardReview(review.id())) return;
+
+        pause();
+        for (int i = 0; i < clips.size(); i++) {
+            Clip clip = clips.get(i);
+            clip.start = adjusted.get(i).start();
+            clip.end = adjusted.get(i).end();
+        }
+        selected = clips.get(firstChanged);
+        autoExact = false;
+        showCutEditor();
+        seek(selected.start);
+        update();
+        save();
+        status.setText(changed == 1 ? "Bornes d’un segment appliquées." : "Bornes de " + changed + " segments appliquées.");
+        ScrollView scroll = (ScrollView) content.getParent();
+        scroll.post(() -> {
+            if (cutPage.isShown()) scroll.smoothScrollTo(0, ((View) rows.getParent()).getTop());
+        });
     }
 
     interface JobProgress {

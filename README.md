@@ -4,13 +4,17 @@
 
 ## Installer et monter
 
-[Télécharger l’APK signé 1.8.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.8.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
+[Télécharger l’APK signé 1.9.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.9.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
 
 1. Touchez **Ouvrir** pour choisir un MP4, AVI, WebM, M4V, MOV ou MKV.
 2. Tracez un segment en glissant sur la timeline ou touchez **Ajouter** pour le créer depuis le curseur. Sélectionnez un segment sur la timeline ou dans la liste.
 3. Déplacez les poignées, saisissez `HH:MM:SS.mmm` ou utilisez **− / +** pour avancer ou reculer de 1 ms. L’aperçu rejoint la borne pendant l’édition. Modifier **Durée** ajuste la fin.
 4. Utilisez **Lire le segment** et les flèches de la liste pour contrôler l’ordre. Le total est la somme des sélections.
 5. Touchez **Exporter**, choisissez le mode, puis **Vérifier les bornes**. Chaque segment occupe une seule fiche. Les bornes demandées et celles de l’export s’affichent ensemble si le mode les ajuste. Après validation, **Lancer l’export** démarre l’enregistrement dans `Téléchargements/Video Segmenter`.
+
+La vérification permet de choisir **Garder**, **Image clé avant** ou **Image clé après** pour chaque début et chaque fin. La fin de la vidéo est également disponible lorsqu’elle est la borne voisine. Les bornes demandées restent sélectionnées jusqu’à un choix manuel. **Appliquer au découpage** inscrit les bornes choisies dans les segments du projet et revient à la liste pour les examiner. Vous relancez ensuite l’export avec ces nouvelles bornes. La vérification quittée en appliquant ou en revenant au découpage est retirée de la file. Seuls les exports lancés sont conservés dans l’historique.
+
+[Maquette Stitch du choix manuel des images clés](https://stitch.withgoogle.com/projects/5156223322678240138?screen=26bd35dd9e644afd85a6ea5e7b2fa19f)
 
 **Exports** ouvre les opérations de découpe. L’analyse et la production affichent leur progression avec **Mettre en pause**, **Reprendre** et **Annuler**. Vous pouvez revenir à l’éditeur ou changer d’onglet pendant le traitement. Après un arrêt du processus Android, la reprise recommence l’étape interrompue ou finalise les fichiers déjà préparés.
 
