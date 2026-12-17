@@ -41,6 +41,12 @@ final class VideoDownloads {
 
     static void write(ContentResolver resolver, Uri uri, File file, VideoEngine engine, MessageDigest digest)
             throws Exception {
+        write(resolver, uri, file, engine, digest, null);
+    }
+
+    static void write(ContentResolver resolver, Uri uri, File file, VideoEngine engine, MessageDigest digest,
+                      java.util.function.LongConsumer progress) throws Exception {
+        long written = 0;
         try (InputStream input = Files.newInputStream(file.toPath());
              OutputStream output = resolver.openOutputStream(uri, "wt")) {
             if (output == null) throw new IOException("Le fichier de destination est indisponible.");
@@ -50,6 +56,8 @@ final class VideoDownloads {
                 engine.awaitRunning();
                 output.write(buffer, 0, length);
                 if (digest != null) digest.update(buffer, 0, length);
+                written += length;
+                if (progress != null) progress.accept(written);
             }
         }
         engine.awaitRunning();

@@ -43,6 +43,7 @@ final class CompressionControls {
         } catch (android.app.ForegroundServiceStartNotAllowedException error) {
             queue.suspend();
             MergeOperations.get(host).suspend();
+            ExportOperations.get(host).suspend();
             showError(host, "Android a bloqué le démarrage du traitement. Réessayez depuis la liste des tâches.");
             return;
         }

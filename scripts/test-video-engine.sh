@@ -10,6 +10,7 @@ ln -s "$(command -v ffprobe)" "$work/libsegmenterffprobe.so"
 javac --release 17 -cp "$sdk/platforms/android-35/android.jar" -d "$work" \
   "$root/app/src/main/java/io/github/hhaouala/videosegmenter/VideoEngine.java" \
   "$root/app/src/main/java/io/github/hhaouala/videosegmenter/MergePlanner.java" \
+  "$root/app/src/main/java/io/github/hhaouala/videosegmenter/ExportCuts.java" \
   "$root/app/src/main/java/io/github/hhaouala/videosegmenter/SegmentExports.java" "$root/test/VideoEngineTest.java"
 ffmpeg -v error -f lavfi -i testsrc2=s=160x96:r=25:d=6 \
   -f lavfi -i sine=frequency=440:sample_rate=48000:duration=6 \
@@ -43,6 +44,19 @@ def hashes(name):
 source = hashes('test.mp4')
 assert hashes('copy.mp4') == source[100:125] + source[:25]
 assert hashes('exact.mp4') == source[103:122] + source[7:18]
+def video_packets(name):
+    # Container conversion may add H.264 parameter sets at join points.
+    # Compare the encoded picture slices after dropping those headers.
+    value = subprocess.check_output(
+        ['ffmpeg', '-v', 'error', '-i', work / name, '-map', '0:v:0', '-c', 'copy',
+         '-bsf:v', 'h264_mp4toannexb,filter_units=pass_types=1-5', '-f', 'framehash', '-hash', 'sha256', '-'],
+        text=True,
+    )
+    return [line.rsplit(',', 1)[-1].strip() for line in value.splitlines() if line.startswith('0,')]
+
+packets = video_packets('test.mp4')
+assert video_packets('copy.mp4') == packets[100:125] + packets[:25]
+print('Une sélection donne un segment. Copie précise aux images clés et refus hors images clés vérifiés.')
 for mode in ('copy.mp4', 'exact.mp4'):
     result = json.loads(subprocess.check_output(
         ['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name', '-of', 'json', work / mode],

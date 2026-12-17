@@ -1,0 +1,7 @@
+Model: gpt-6.2-sol
+Reasoning effort: high
+Evidence: rollout-2026-12-09T20-15-45-01a25c72-9d90-7702-9667-856ee72870c0.jsonl:4023 (turn_context), :4187 (response_item)
+Association: Même identifiant de tour, après l’entrée et avant la suivante dans le journal.
+Phase: commentary
+--- RAW RESPONSE BODY ---
+Sur le clip de test, une sélection donne bien une seule fiche et un seul fichier. Le mode précis sans réencodage accepte les bornes compatibles, vérifie les images dans le bon ordre et refuse les bornes incompatibles.

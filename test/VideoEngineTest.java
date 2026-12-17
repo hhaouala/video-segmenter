@@ -21,6 +21,26 @@ public final class VideoEngineTest {
         }
         engine.copy(source, timeline, aligned, folder, new File(folder, "copy.mp4"));
         engine.exact(source, VideoEngine.plan(source, timeline, requested, true), new File(folder, "exact.mp4"));
+        var oneRequested = List.of(new VideoEngine.Range(251, 719));
+        var oneAdjusted = ExportCuts.plan(source, timeline, oneRequested, ExportCuts.Mode.COPY);
+        if (!oneAdjusted.equals(List.of(new VideoEngine.Range(0, 1000)))) throw new AssertionError(oneAdjusted);
+        try {
+            ExportCuts.plan(source, timeline, oneRequested, ExportCuts.Mode.STRICT);
+            throw new AssertionError("Une sélection hors images clés ne doit pas être déplacée en mode précis sans réencodage.");
+        } catch (ExportCuts.Incompatible expected) {
+            if (!expected.getMessage().contains("Segment 1")) throw expected;
+        }
+        var strict = ExportCuts.plan(source, timeline, aligned, ExportCuts.Mode.STRICT);
+        var originalFrames = ExportCuts.reference(engine, source, timeline, strict, null);
+        File copied = new File(folder, "copy.mp4");
+        var copiedSource = new VideoEngine.Source(copied.getName(), copied, ".mp4", 2000, 0, source.video(), source.audio());
+        ExportCuts.verify(engine, copiedSource, originalFrames, null);
+        try {
+            ExportCuts.verify(engine, copiedSource, List.of(originalFrames.get(1), originalFrames.get(0)), null);
+            throw new AssertionError("L’ordre des images doit être vérifié.");
+        } catch (ExportCuts.Incompatible expected) {
+            if (!expected.getMessage().contains("diffèrent")) throw expected;
+        }
         try {
             VideoEngine.plan(source, timeline, List.of(new VideoEngine.Range(5, 15)), true);
             throw new AssertionError("Un segment vide devrait être refusé.");

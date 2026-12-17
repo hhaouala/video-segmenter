@@ -81,6 +81,7 @@ public final class MainActivity extends Activity {
     private LinearLayout cutPage;
     private MergePanel mergePanel;
     private CompressionPanel compressionPanel;
+    private ExportPanel exportPanel;
     private final Button[] tabButtons = new Button[3];
     private LinearLayout content;
     LinearLayout rows;
@@ -126,7 +127,6 @@ public final class MainActivity extends Activity {
     }
 
     private record Project(VideoEngine.Source source, JSONArray clips, int selected, long position, boolean autoPrepared, boolean autoExact) {}
-    private record Result(Uri uri, String name, long duration) {}
     interface Job<T> { T run() throws Exception; }
 
     @Override public void onCreate(Bundle state) {
@@ -321,6 +321,9 @@ public final class MainActivity extends Activity {
         totalText = label(format(0), 16, AMBER, true);
         durationBox.addView(totalText);
         footer.addView(durationBox, weight());
+        Button exports = button("Exports", false, () -> openExports(null));
+        exports.setContentDescription("Opérations d’export");
+        footer.addView(exports);
         export = button("Exporter", true, this::chooseMode);
         footer.addView(export);
         cutPage.addView(footer, full());
@@ -330,6 +333,9 @@ public final class MainActivity extends Activity {
         compressionPanel = new CompressionPanel(this);
         compressionPanel.setVisibility(View.GONE);
         root.addView(compressionPanel, new LinearLayout.LayoutParams(-1, 0, 1));
+        exportPanel = new ExportPanel(this);
+        exportPanel.setVisibility(View.GONE);
+        root.addView(exportPanel, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
         sizePreview();
     }
@@ -399,6 +405,7 @@ public final class MainActivity extends Activity {
     private void openCompressionTab(Intent intent) {
         if (CompressionService.OPEN_MERGE.equals(intent.getAction())) showTab(1, tabButtons);
         if (CompressionService.OPEN_COMPRESSION.equals(intent.getAction())) showTab(2, tabButtons);
+        if (CompressionService.OPEN_EXPORT.equals(intent.getAction())) openExports(null);
     }
 
     private void showTab(int page, Button[] tabs) {
@@ -408,12 +415,24 @@ public final class MainActivity extends Activity {
         cutPage.setVisibility(page == 0 ? View.VISIBLE : View.GONE);
         mergePanel.setVisibility(page == 1 ? View.VISIBLE : View.GONE);
         compressionPanel.setVisibility(page == 2 ? View.VISIBLE : View.GONE);
+        exportPanel.setVisibility(View.GONE);
         for (int i = 0; i < tabs.length; i++) {
             boolean active = i == page;
             tabs[i].setSelected(active);
             tabs[i].setTextColor(active ? 0xff211608 : TEXT);
             tabs[i].setBackground(background(active ? AMBER : ACTION, LINE, 7));
         }
+    }
+
+    void showCutEditor() {
+        showTab(0, tabButtons);
+    }
+
+    private void openExports(String id) {
+        showCutEditor();
+        cutPage.setVisibility(View.GONE);
+        exportPanel.setVisibility(View.VISIBLE);
+        exportPanel.open(id);
     }
 
     private void chooseVideo() {
@@ -452,7 +471,7 @@ public final class MainActivity extends Activity {
             position = 0;
             openPreview();
             save();
-            if (old != null) worker.execute(() -> deleteTree(old.file().getParentFile()));
+            if (old != null) ExportOperations.get(this).retire(old.file());
             update();
         });
     }
@@ -534,10 +553,13 @@ public final class MainActivity extends Activity {
         return group;
     }
 
-    private String modeDescription(boolean exact) {
-        if (!exact) return "L’export sans réencodage conserve la vidéo et l’audio. Les bornes suivent les images clés.";
-        return "Vidéo réencodée sans perte de pixels. Les codecs et l’extension restent identiques."
-                + (source.hasAac() ? " L’audio AAC est réencodé." : "");
+    private String modeDescription(ExportCuts.Mode mode) {
+        return switch (mode) {
+            case COPY -> "La vidéo et l’audio sont copiés. Les bornes sont ajustées aux images clés.";
+            case STRICT -> "Les images exportées sont vérifiées. Les bornes doivent coïncider avec les images clés ou la fin de la vidéo.";
+            case ENCODE -> "L’image est réencodée sans perte de pixels. Les pistes audio sont réencodées."
+                    + (source.hasAac() ? " L’encodage AAC entraîne une perte audio." : "");
+        };
     }
 
     private void chooseMode() {
@@ -551,144 +573,37 @@ public final class MainActivity extends Activity {
             }
         }
         pause();
-        String[] modes = source.canBeExact()
-                ? new String[]{"Sans réencodage", "Précis à l’image"}
-                : new String[]{"Sans réencodage"};
-        boolean[] exact = {source.canBeExact() && autoExact};
+        ExportCuts.Mode[] options = source.canBeExact() ? ExportCuts.Mode.values()
+                : new ExportCuts.Mode[]{ExportCuts.Mode.COPY, ExportCuts.Mode.STRICT};
+        String[] modes = java.util.Arrays.stream(options).map(mode -> mode.label).toArray(String[]::new);
+        ExportCuts.Mode[] selectedMode = {ExportCuts.Mode.COPY};
         boolean[] separate = {autoPrepared};
         LinearLayout inside = column();
         inside.setPadding(dp(20), 0, dp(20), 0);
         inside.addView(choices(new String[]{"Un seul montage", "Un fichier par segment (29 s max.)"},
                 separate[0] ? 1 : 0, value -> separate[0] = value == 1));
-        TextView help = label(modeDescription(exact[0]), 14, TEXT, false);
-        inside.addView(choices(modes, exact[0] ? 1 : 0, value -> {
-            exact[0] = value == 1;
-            help.setText(modeDescription(exact[0]));
+        TextView help = label(modeDescription(selectedMode[0]), 14, TEXT, false);
+        inside.addView(choices(modes, 0, value -> {
+            selectedMode[0] = options[value];
+            help.setText(modeDescription(selectedMode[0]));
         }));
         inside.addView(help, full());
-        if (!source.canBeExact()) inside.addView(label("Le mode précis est indisponible pour les codecs de cette vidéo.", 12, MUTED, false));
-        new AlertDialog.Builder(this).setTitle("Exporter les segments").setView(inside)
+        if (autoPrepared && autoExact) {
+            inside.addView(label("Pour les fichiers de 29 s maximum, les bornes automatiques peuvent nécessiter un réencodage.",
+                    12, MUTED, false));
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(inside);
+        new AlertDialog.Builder(this).setTitle("Exporter les segments").setView(scroll)
                 .setNegativeButton("Annuler", null)
-                .setPositiveButton("Vérifier les bornes", (dialog, which) -> planExport(exact[0], separate[0])).show();
+                .setPositiveButton("Vérifier les bornes", (dialog, which) -> planExport(selectedMode[0], separate[0])).show();
     }
 
-    private void planExport(boolean exact, boolean separate) {
-        ArrayList<VideoEngine.Range> requested = new ArrayList<>();
-        for (Clip clip : clips) requested.add(new VideoEngine.Range(clip.start, clip.end));
-        startJob("Analyse des bornes…", () -> {
-            if (videoIndex == null) videoIndex = engine.index(source);
-            if (exact && !separate && requested.size() > MAX_SEGMENTS) {
-                throw new IOException("Pour plus de 32 segments en mode précis, choisissez un fichier par segment.");
-            }
-            List<VideoEngine.Range> planned = VideoEngine.plan(source, videoIndex, requested, exact);
-            if (separate) VideoEngine.validatePartLengths(planned);
-            return planned;
-        }, planned -> {
-            StringBuilder details = new StringBuilder();
-            if (separate) details.append(planned.size()).append(" fichiers dans Téléchargements / Video Segmenter\n\n");
-            long sum = 0;
-            for (int i = 0; i < planned.size(); i++) {
-                VideoEngine.Range range = planned.get(i);
-                sum += range.end() - range.start();
-                details.append("Segment ").append(i + 1).append("  ·  ")
-                        .append(format(range.start())).append(" → ").append(format(range.end())).append('\n');
-                if (!range.equals(requested.get(i))) {
-                    details.append("Sélection  ").append(format(requested.get(i).start()))
-                            .append(" → ").append(format(requested.get(i).end())).append('\n');
-                }
-            }
-            details.append("\nDurée prévue  ").append(format(sum));
-            new AlertDialog.Builder(this).setTitle(exact ? "Coupes à l’image" : "Bornes de l’export sans réencodage")
-                    .setMessage(details).setNegativeButton("Annuler", null)
-                    .setPositiveButton("Exporter", (dialog, which) -> {
-                        if (separate) renderParts(planned, exact);
-                        else renderVideo(planned, exact);
-                    }).show();
-        });
-    }
-
-    private void renderParts(List<VideoEngine.Range> ranges, boolean exact) {
-        VideoEngine.Source original = source;
-        startJob("Export des segments…", () -> {
-            File folder = Files.createTempDirectory(getCacheDir().toPath(), "parts-").toFile();
-            ArrayList<Uri> saved = new ArrayList<>();
-            String extension = original.extension();
-            String basename = original.name().substring(0, original.name().length() - extension.length());
-            int width = Math.max(3, Integer.toString(ranges.size()).length());
-            String batch = SegmentExports.newBatch();
-            long lastPublication = 0;
-            try {
-                VideoEngine.CopyParts parts = exact ? null : engine.splitForCopy(original, videoIndex, ranges, folder);
-                // Android's media pickers can use newest first, independently of the filename.
-                for (int i = ranges.size() - 1; i >= 0; i--) {
-                    engine.checkCancelled();
-                    File output = new File(folder, "output" + extension);
-                    List<VideoEngine.Range> one = List.of(ranges.get(i));
-                    if (exact) engine.exact(original, one, output);
-                    else engine.assembleCopy(original, parts, one, folder, output);
-                    engine.verifyPartLength(output, i + 1);
-                    engine.verifyExport(original, output);
-                    String name = String.format(Locale.ROOT, "%0" + width + "d-", i + 1) + basename + extension;
-                    long remaining = 1000 - (android.os.SystemClock.elapsedRealtime() - lastPublication);
-                    if (lastPublication != 0 && remaining > 0) Thread.sleep(remaining);
-                    engine.checkCancelled();
-                    saved.add(saveDownload(output, name, SegmentExports.ROOT + batch));
-                    lastPublication = android.os.SystemClock.elapsedRealtime();
-                    Files.delete(output.toPath());
-                }
-                return saved.size();
-            } catch (Exception error) {
-                for (Uri uri : saved) getContentResolver().delete(uri, null, null);
-                throw error;
-            } finally {
-                deleteTree(folder);
-            }
-        }, count -> {
-            String message = count + (count == 1 ? " fichier enregistré" : " fichiers enregistrés")
-                    + " dans le dossier du lot, sous Téléchargements / Video Segmenter.";
-            status.setText(message);
-            new AlertDialog.Builder(this).setTitle("Export terminé").setMessage(message)
-                    .setPositiveButton("Fermer", null).show();
-        });
-    }
-
-    private void renderVideo(List<VideoEngine.Range> ranges, boolean exact) {
-        VideoEngine.Source original = source;
-        startJob("Assemblage des segments…", () -> {
-            File folder = Files.createTempDirectory(getCacheDir().toPath(), "export-").toFile();
-            File output = new File(folder, "montage" + original.extension());
-            try {
-                if (exact) engine.exact(original, ranges, output);
-                else engine.copy(original, videoIndex, ranges, folder, output);
-                VideoEngine.Source rendered = engine.verifyExport(original, output);
-                String name = original.name().substring(0, original.name().length() - original.extension().length())
-                        + "-montage" + original.extension();
-                return new Result(saveDownload(output, name), name, rendered.duration());
-            } finally {
-                deleteTree(folder);
-            }
-        }, result -> {
-            status.setText("Export enregistré dans Téléchargements.");
-            new AlertDialog.Builder(this).setTitle("Montage enregistré")
-                    .setMessage(result.name + "\nDurée du fichier  " + format(result.duration))
-                    .setNegativeButton("Fermer", null)
-                    .setPositiveButton("Ouvrir", (dialog, which) -> {
-                        Intent openFile = new Intent(Intent.ACTION_VIEW).setDataAndType(result.uri, VideoDownloads.mime(result.name));
-                        openFile.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        try { startActivity(openFile); }
-                        catch (android.content.ActivityNotFoundException error) {
-                            Toast.makeText(this, "Ouvrez le fichier depuis Téléchargements.", Toast.LENGTH_LONG).show();
-                        }
-                    }).show();
-        });
-    }
-
-    private Uri saveDownload(File output, String name) throws Exception {
-        return saveDownload(output, name, VideoDownloads.DIRECTORY);
-    }
-
-    private Uri saveDownload(File output, String name, String path) throws Exception {
-        return VideoDownloads.save(getContentResolver(), output, name, path, engine);
+    private void planExport(ExportCuts.Mode mode, boolean separate) {
+        List<VideoEngine.Range> requested = clips.stream().map(clip -> new VideoEngine.Range(clip.start, clip.end)).toList();
+        String id = ExportOperations.get(this).add(source, requested, mode, separate);
+        openExports(id);
+        CompressionControls.startService(this, CompressionQueue.get(this));
     }
 
     interface JobProgress {
@@ -1102,6 +1017,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (exportPanel.isShown()) {
+            if (!exportPanel.backToList()) showCutEditor();
+            return;
+        }
         if (mergePanel.isShown() && mergePanel.backToOperations()) return;
         super.onBackPressed();
     }

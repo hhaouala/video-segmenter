@@ -4,15 +4,19 @@
 
 ## Installer et monter
 
-[Télécharger l’APK signé 1.7.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.7.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
+[Télécharger l’APK signé 1.8.0 pour Android ARM64](http://srv1915148-alexa.tail866ac4.ts.net:17884/downloads/video-segmenter-1.8.0.apk) depuis le réseau Tailscale. Le nom de l’application est **Video Segmenter** et son paquet est `io.github.hhaouala.videosegmenter`. Android 14 ou supérieur est requis.
 
 1. Touchez **Ouvrir** pour choisir un MP4, AVI, WebM, M4V, MOV ou MKV.
 2. Tracez un segment en glissant sur la timeline ou touchez **Ajouter** pour le créer depuis le curseur. Sélectionnez un segment sur la timeline ou dans la liste.
 3. Déplacez les poignées, saisissez `HH:MM:SS.mmm` ou utilisez **− / +** pour avancer ou reculer de 1 ms. L’aperçu rejoint la borne pendant l’édition. Modifier **Durée** ajuste la fin.
 4. Utilisez **Lire le segment** et les flèches de la liste pour contrôler l’ordre. Le total est la somme des sélections.
-5. Touchez **Exporter**, choisissez le mode et vérifiez les bornes. Le fichier est enregistré dans `Téléchargements/Video Segmenter`.
+5. Touchez **Exporter**, choisissez le mode, puis **Vérifier les bornes**. Chaque segment occupe une seule fiche. Les bornes demandées et celles de l’export s’affichent ensemble si le mode les ajuste. Après validation, **Lancer l’export** démarre l’enregistrement dans `Téléchargements/Video Segmenter`.
 
-L’application garde la source ouverte et les segments du dernier projet. Elle crée une copie locale de travail. L’ouverture d’une nouvelle vidéo remplace ce projet et supprime la copie de l’ancienne source. Les montages déjà exportés restent dans Téléchargements.
+**Exports** ouvre les opérations de découpe. L’analyse et la production affichent leur progression avec **Mettre en pause**, **Reprendre** et **Annuler**. Vous pouvez revenir à l’éditeur ou changer d’onglet pendant le traitement. Après un arrêt du processus Android, la reprise recommence l’étape interrompue ou finalise les fichiers déjà préparés.
+
+[Maquette Stitch des options d’export](https://stitch.withgoogle.com/projects/5156223322678240138?screen=00c5696fd14840c7b9797a8fc7df00bf) · [Maquette des opérations](https://stitch.withgoogle.com/projects/5156223322678240138?screen=6f151ac85a1d450d93c5604e8f2dd793)
+
+L’application garde la source ouverte et les segments du dernier projet. Elle crée une copie locale de travail. L’ouverture d’une nouvelle vidéo remplace ce projet. Une opération d’export garde accès à l’ancienne source tant qu’elle en a besoin. Les montages déjà exportés restent dans Téléchargements.
 
 ## Définir les bornes au curseur
 
@@ -24,7 +28,7 @@ Retrouvez le nom du segment sélectionné sous l’aperçu. **Définir le début
 
 Touchez **Découper en 29 s** pour couvrir toute la vidéo. Si des segments existent, confirmez leur remplacement. Les nouveaux segments restent modifiables. Au moment d’exporter, **Un fichier par segment (29 s max.)** est sélectionné par défaut après une découpe automatique. Chaque fichier commence par un numéro suivi d’un tiret, comme `001-video.mp4`, dans un dossier de lot sous `Téléchargements/Video Segmenter`. Les fichiers sont publiés du dernier au premier pour que le sélecteur qui trie par date décroissante les affiche de `001` au dernier. Les dates d’ajout de deux fichiers successifs sont espacées d’au moins une seconde. Vous pouvez aussi choisir de réunir les segments dans un seul montage.
 
-La découpe automatique privilégie les images clés et réserve une marge pour le conteneur. Si les images clés sont trop espacées, elle passe en mode précis pour les codecs pris en charge. La durée réelle est vérifiée sur chaque fichier avant son enregistrement. Si les bornes ou les codecs empêchent de respecter la limite, l’application indique le problème.
+La découpe automatique privilégie les images clés et réserve une marge pour le conteneur. Si les images clés sont trop espacées, elle prépare des bornes précises. L’export sans réencodage reste présélectionné. Si l’ajustement dépasse 29 s, choisissez un autre mode ou raccourcissez les segments. La durée réelle est vérifiée sur chaque fichier avant son enregistrement. Si les bornes ou les codecs empêchent de respecter la limite, l’application indique le problème.
 
 ## Fusionner des fichiers du stockage
 
@@ -50,8 +54,9 @@ Les trois profils appliquent une compression avec perte, conservent la résoluti
 
 ## Qualité et limites
 
-- **Sans réencodage** copie les pistes vidéo et audio dans le même conteneur et conserve l’extension. Le début et la fin sont ajustés aux images clés, avec les bornes affichées avant confirmation.
-- **Précis à l’image** conserve les pixels vidéo sans perte en H.264 ou FFV1, ainsi que l’extension et les codecs. Les coupes précises sont aussi disponibles en VP9 si les pistes audio sont compatibles avec le conteneur. Le mode précis est proposé pour les pistes audio AAC, FLAC, ALAC et les codecs PCM pris en charge. L’AAC est réencodé avec perte. Le mode précis est indisponible en HEVC.
+- **Sans réencodage · Images clés**, le mode par défaut, copie les pistes vidéo et audio et conserve le conteneur et l’extension. Le début est ajusté à l’image clé précédente et la fin à la suivante ou à la fin de la vidéo.
+- **Précis à l’image sans réencodage** exige des bornes compatibles avec la copie aux images clés. L’application compare les images décodées de l’export avec celles de la sélection, dans le même ordre. Si les bornes ou les images diffèrent, elle signale le problème. L’audio reste copié par paquets.
+- **Précis à l’image avec réencodage** conserve les pixels vidéo sans perte en H.264 ou FFV1, ainsi que l’extension et les codecs. Les coupes précises sont aussi disponibles en VP9 si les pistes audio sont compatibles avec le conteneur. Le mode précis est proposé pour les pistes audio AAC, FLAC, ALAC et les codecs PCM pris en charge. L’AAC est réencodé avec perte. Le mode précis est indisponible en HEVC.
 - La durée réelle peut différer du total demandé à cause des images clés, des images effectivement présentes et des paquets audio. Un segment en mode précis doit contenir au moins une image. L’encodage vidéo sans perte peut produire un fichier plus gros que l’original.
 - Le projet utilise une piste vidéo principale. La limite de 32 segments s’applique aux ajouts manuels et à l’assemblage précis en un seul fichier. La découpe automatique peut préparer davantage de fichiers séparés. Les pistes audio sont conservées. Sous-titres, chapitres, couvertures, pistes de données et métadonnées spécialisées ne sont pas inclus dans le montage. Certains formats d’aperçu nécessitent une copie de lecture H.264/AAC.
 

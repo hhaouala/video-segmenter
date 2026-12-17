@@ -1,0 +1,2 @@
+sur la version atuelle de l'appli :  qand j'ai fait un export non precis à l'image et donc sans réencodage, j'ai deux segments qui sont affichés après la vérification des bornes, alors que j'ai défini qu'un seul segment.
+pourquoi ? possible de le fixer ?<image name=[Image #1] path="[CHEMIN PRIVÉ DE LA PIÈCE JOINTE MASQUÉ]"></image>

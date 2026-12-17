@@ -1,0 +1,2 @@
+l'opération d'export ne doit pas être bloquante elle aussi, fais comme pour la fusion.
+j'ai choisi un export précis à l'image et ça a fait réencoder la video ou les segments : pourquoi, et pourquoi c'est le choix par défaut ? je veux bien avoir une option précise à l'image mis sans réencodage, et de toute façon je veux voir la progression de l'opération.

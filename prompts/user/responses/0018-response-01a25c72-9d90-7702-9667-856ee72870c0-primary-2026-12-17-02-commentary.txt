@@ -1,0 +1,7 @@
+Model: gpt-6.2-sol
+Reasoning effort: high
+Evidence: rollout-2026-12-09T20-15-45-01a25c72-9d90-7702-9667-856ee72870c0.jsonl:4023 (turn_context), :4063 (response_item)
+Association: Même identifiant de tour, après l’entrée et avant la suivante dans le journal.
+Phase: commentary
+--- RAW RESPONSE BODY ---
+L’ancien mode précis réencodait pour créer une coupe entre deux images clés. Il était présélectionné quand le découpage automatique en 29 secondes ne trouvait pas assez d’images clés. La copie des flux sera désormais le choix par défaut. Le mode précis sans réencodage vérifiera les bornes et signalera celles qui sont incompatibles. [Documentation FFmpeg](https://www.ffmpeg.org/ffmpeg.html)

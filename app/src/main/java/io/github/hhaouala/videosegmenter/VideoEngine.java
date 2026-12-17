@@ -215,6 +215,10 @@ final class VideoEngine {
     }
 
     Timeline index(Source source) throws Exception {
+        return index(source, null);
+    }
+
+    Timeline index(Source source, java.util.function.LongConsumer progress) throws Exception {
         ArrayList<String> flags = new ArrayList<>(List.of("-v", "error"));
         flags.addAll(INPUT);
         if ("avi".equals(source.format())) flags.addAll(List.of("-fflags", "+genpts"));
@@ -231,6 +235,7 @@ final class VideoEngine {
                 long pts = Math.round(timestamp * 1000000) - source.offsetUs;
                 long ms = Math.round(pts / 1000.0);
                 all.add(pts);
+                if (progress != null) progress.accept(ms);
                 if (fields[2].contains("K") && ms >= 0 && ms < source.duration) {
                     marks.put(ms, new Mark(ms, Math.max(0, pts)));
                 }
@@ -369,6 +374,11 @@ final class VideoEngine {
     }
 
     CopyParts splitForCopy(Source source, Timeline timeline, List<Range> ranges, File folder) throws Exception {
+        return splitForCopy(source, timeline, ranges, folder, null);
+    }
+
+    CopyParts splitForCopy(Source source, Timeline timeline, List<Range> ranges, File folder,
+                           java.util.function.LongConsumer progress) throws Exception {
         java.util.HashSet<Long> requested = new java.util.HashSet<>();
         for (Range range : ranges) {
             requested.add(range.start);
@@ -386,6 +396,7 @@ final class VideoEngine {
         }
         String ext = source.extension.toLowerCase(Locale.ROOT);
         ArrayList<String> command = ffmpeg();
+        if (progress != null) command.addAll(List.of("-progress", "pipe:1"));
         addInput(command, source.file);
         mapSource(command, source);
         if (times.isEmpty()) {
@@ -395,7 +406,7 @@ final class VideoEngine {
                     "-segment_times", String.join(",", times), "-segment_time_delta", "0.000002", "-reset_timestamps", "1",
                     new File(folder, "part-%d" + ext).getAbsolutePath()));
         }
-        run("ffmpeg", command, null);
+        runWithProgress(command, progress);
 
         ArrayList<File> files = new ArrayList<>();
         for (int i = 0; i < starts.size(); i++) {
@@ -410,13 +421,30 @@ final class VideoEngine {
     }
 
     void assembleCopy(Source source, CopyParts parts, List<Range> ranges, File folder, File output) throws Exception {
+        assembleCopy(source, parts, ranges, folder, output, null);
+    }
+
+    void assembleCopy(Source source, CopyParts parts, List<Range> ranges, File folder, File output,
+                      java.util.function.LongConsumer progress) throws Exception {
         if (ranges.size() == 1) {
             Range range = ranges.get(0);
             int start = Collections.binarySearch(parts.starts, range.start);
             if (start >= 0) {
                 long end = start + 1 < parts.starts.size() ? parts.starts.get(start + 1) : source.duration;
                 if (end == range.end) {
-                    Files.copy(parts.files.get(start).toPath(), output.toPath());
+                    File part = parts.files.get(start);
+                    long length = Math.max(1, part.length());
+                    long written = 0;
+                    try (var input = Files.newInputStream(part.toPath()); var destination = Files.newOutputStream(output.toPath())) {
+                        byte[] buffer = new byte[128 * 1024];
+                        int size;
+                        while ((size = input.read(buffer)) != -1) {
+                            awaitRunning();
+                            destination.write(buffer, 0, size);
+                            written += size;
+                            if (progress != null) progress.accept(Math.round((end - range.start) * (written / (double) length)));
+                        }
+                    }
                     return;
                 }
             }
@@ -445,16 +473,22 @@ final class VideoEngine {
         File selection = new File(folder, "selection.ffconcat");
         Files.write(selection.toPath(), list.toString().getBytes(StandardCharsets.UTF_8));
         ArrayList<String> concat = ffmpeg();
+        if (progress != null) concat.addAll(List.of("-progress", "pipe:1"));
         // Adjacent audio packets can round to the same or a slightly earlier tick.
         // Let FFmpeg fix mux timestamps while copying the original packet payloads.
         concat.remove("-xerror");
         concat.addAll(List.of("-f", "concat", "-safe", "1", "-protocol_whitelist", "file",
                 "-i", selection.getAbsolutePath(), "-map", "0", "-c", "copy", "-f", source.format(), output.getAbsolutePath()));
-        run("ffmpeg", concat, null);
+        runWithProgress(concat, progress);
     }
 
     void exact(Source source, List<Range> ranges, File output) throws Exception {
+        exact(source, ranges, output, null);
+    }
+
+    void exact(Source source, List<Range> ranges, File output, java.util.function.LongConsumer progress) throws Exception {
         ArrayList<String> cmd = ffmpeg();
+        if (progress != null) cmd.addAll(List.of("-progress", "pipe:1"));
         cmd.addAll(List.of("-filter_complex_threads", "2"));
         ArrayList<String> filters = new ArrayList<>();
         StringBuilder concatInputs = new StringBuilder();
@@ -487,7 +521,7 @@ final class VideoEngine {
             if ("aac".equals(codec)) cmd.addAll(List.of("-q:a:" + j, "2"));
         }
         cmd.addAll(List.of("-f", source.format(), output.getAbsolutePath()));
-        run("ffmpeg", cmd, null);
+        runWithProgress(cmd, progress);
     }
 
     MergePlanner.Clip probeMerge(File file, String name) throws Exception {
@@ -922,7 +956,7 @@ final class VideoEngine {
         return new Compression(best, originalSize, bestSize);
     }
 
-    private static int processPercent(long milliseconds, long duration, int start, int span) {
+    static int processPercent(long milliseconds, long duration, int start, int span) {
         return start + (int) (span * Math.min(1, Math.max(0, milliseconds / (double) Math.max(1, duration))));
     }
 
@@ -974,6 +1008,24 @@ final class VideoEngine {
             result.add(rows[i] + ":" + java.util.Base64.getEncoder().encodeToString(streams.get(i).digest()));
         }
         return result;
+    }
+
+    void videoFrameHashes(Source source, java.util.function.LongConsumer progress,
+                          java.util.function.BiConsumer<Long, String> consume) throws Exception {
+        ArrayList<String> command = ffmpeg();
+        command.addAll(List.of("-progress", "pipe:1", "-copyts", "-noautorotate", "-threads", "2"));
+        addInput(command, source.file);
+        command.addAll(List.of("-map", "0:" + source.video.index, "-c:v", "rawvideo", "-threads:v", "1",
+                "-pix_fmt", "+" + source.video.pixelFormat, "-fps_mode:v", "passthrough",
+                "-enc_time_base:v", "1:1000000", "-f", "framehash", "-hash", "sha256", "-"));
+        run("ffmpeg", command, line -> {
+            if (progress != null && line.startsWith("out_time_us=") && !line.endsWith("N/A")) {
+                progress.accept((Long.parseLong(line.substring("out_time_us=".length())) - source.offsetUs) / 1000);
+            } else if (!line.isEmpty() && Character.isDigit(line.charAt(0))) {
+                String[] fields = line.split(",");
+                if (fields.length >= 6) consume.accept(Long.parseLong(fields[2].trim()) - source.offsetUs, fields[5].trim());
+            }
+        });
     }
 
     private boolean singleVideoTrack(Source source) throws Exception {
